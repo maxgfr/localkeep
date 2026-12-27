@@ -1,8 +1,15 @@
 import { describe, expect, it } from "bun:test";
 import { joinAdapters } from "../adapters.js";
 import { digest, hex } from "../bytes.js";
-import { refsOf, type Tree } from "../codec.js";
-import { type Base, type Config, type Meta, openDevice, type Pending } from "../device.js";
+import { encode, hashOf, refsOf, type Tree } from "../codec.js";
+import {
+  type Base,
+  type Config,
+  type Meta,
+  openDevice,
+  type Pending,
+  type Sent,
+} from "../device.js";
 import { LARGE, type MainFile, refsOfFile, unpackFile } from "../file.js";
 import { keyId } from "../names.js";
 import type { Fetch } from "../remote.js";
@@ -41,6 +48,9 @@ function random(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) % below;
   };
 }
+type Chance = ReturnType<typeof random>;
+/** A source of its own: what one page draws does not depend on how fast the others go. */
+const branch = (chance: Chance) => random(chance(2 ** 31));
 
 const KEYS = 6;
 const DAY = 86_400_000;
@@ -65,18 +75,20 @@ class Closed extends Error {
   override name = "AbortError";
 }
 interface Page {
+  chance: Chance;
   dead: boolean;
   died: Promise<void>;
   die(): never;
   /** The main files it was given, the last one first: a request may still be on its way once its sync has failed. */
   reads: ({ file: MainFile; key: string; path: string } | undefined)[];
 }
-function page(): Page {
+function page(chance: Chance): Page {
   let gone = () => {};
   const died = new Promise<void>((resolve) => {
     gone = resolve;
   });
   const p: Page = {
+    chance,
     dead: false,
     died,
     reads: [],
@@ -116,6 +128,7 @@ interface Tab {
 }
 interface Device {
   d: TestDevice;
+  chance: Chance;
   tabs: [Tab, Tab];
   locks: ReturnType<typeof locks>;
   channel: ReturnType<typeof bus>;
@@ -200,7 +213,7 @@ async function play(seed: number, make: () => FakeStorage) {
   };
   const keyAt = (store: string, n: number) =>
     joined ? `${outer}${n % 2 ? "y" : "x"}:${store}/${n}` : `${store}/${n}`;
-  const add = (one: Device) => {
+  const add = (one: Device, chance: Chance) => {
     const at = keyAt("k", 0);
     const had = countOf(one.d.data.get(at));
     const file = chance(3)
@@ -210,9 +223,9 @@ async function play(seed: number, make: () => FakeStorage) {
     authors.set(`+${added}`, one);
     write(one, at, { ...had, [`+${added}`]: 1, ...(file ? { file } : {}) });
   };
-  const edit = (one: Device) => {
+  const edit = (one: Device, chance: Chance) => {
     const { data } = one.d;
-    if (chance(6) === 0) return add(one);
+    if (chance(6) === 0) return add(one, chance);
     if (chance(20) === 0) {
       log.push(`${nameOf(one)} deletes everything`);
       for (const [at, value] of [...data]) {
@@ -269,6 +282,15 @@ async function play(seed: number, make: () => FakeStorage) {
     const found = await inside(path, from);
     return found && { ...found, path };
   };
+  const tellAside = (path: string, before: MainFile | undefined, after: MainFile | undefined) => {
+    for (const [from, to, what] of [
+      [after, before, "sets aside"],
+      [before, after, "no longer has"],
+    ] as const)
+      for (const { id, key, tree } of from?.aside ?? [])
+        if (!to?.aside.some((item) => item.id === id))
+          log.push(`  ${path} ${what} ${key} (${idOf(tree)}) as ${id}`);
+  };
   const mains = () => [...storage.files.keys()].filter((path) => path.endsWith("/tick.lk"));
   /** What the storage holds under this name is this content. */
   const intact = async (path: string, key: string, hash: string, name: string) => {
@@ -303,14 +325,28 @@ async function play(seed: number, make: () => FakeStorage) {
   };
   const PLACES = 4;
   const targets = [target, ...[...Array(PLACES).keys()].map(place)];
+  /**
+   * What a device shows as it last had it from the storage all share. It does not last there: once that storage has
+   * another version, the device takes it. A device that goes to another storage and comes back brings what that one
+   * put in the place of its record, which is set aside there only. When the user deletes that other storage by hand, no
+   * lasting copy is left, even while a device that has not synced since still shows it.
+   */
+  const onlyShown = async (d: ReturnType<typeof openDevice>, at: string, value: unknown) => {
+    const id = await backupId(target, key);
+    const hash = await hashOf(await encode(value, new Map()));
+    const log = (await inside(FILE))?.file.log;
+    const taken = [await d.get<Base>(`base:${id}`), ...((await d.get<Sent[]>(`sent:${id}`)) ?? [])];
+    return taken.some((v) => v && log?.includes(v.tip) && v.hashes.get(at) === hash);
+  };
   /** Every value somewhere, on the storage or a device; `copies`: safety copies too, that do not last. */
   const everywhere = async (copies: boolean, without?: Device) => {
     const ids = new Set<number>();
     for (const path of mains()) for (const id of await wholeIds(path, "all")) ids.add(id);
     for (const one of devices) {
       if (one === without) continue;
-      for (const value of one.d.data.values()) ids.add(idOf(value));
       await own(one, async (d) => {
+        for (const [at, value] of one.d.data)
+          if (copies || !(await onlyShown(d, at, value))) ids.add(idOf(value));
         for (const t of targets)
           for (const key of keys) {
             const id = await backupId(t, key);
@@ -326,6 +362,13 @@ async function play(seed: number, make: () => FakeStorage) {
       });
     }
     return ids;
+  };
+
+  /** What its user destroyed knowingly. */
+  const destroyed = (before: Iterable<number>, after: ReadonlySet<number>) => {
+    const ids = [...before].filter((id) => !after.has(id));
+    for (const id of ids) settled.add(id);
+    log.push(`  nothing has ${ids} any more`);
   };
 
   const waitingElsewhere = (one: Device) =>
@@ -412,7 +455,7 @@ async function play(seed: number, make: () => FakeStorage) {
       if ((written.get(id)?.bin?.length ?? 0) > LARGE && !after.has(id) && !used.has(id))
         settled.add(id);
   };
-  const putBack = () => {
+  const putBack = (chance: Chance) => {
     // Often to one of the last: others then write past the versions a device remembers.
     const old = versions[versions.length - 1 - chance(chance(2) ? versions.length : 9)];
     if (!old) return;
@@ -421,7 +464,7 @@ async function play(seed: number, make: () => FakeStorage) {
     storage.files.clear();
     for (const [path, file] of old) storage.files.set(path, file);
   };
-  const lose = () => {
+  const lose = (chance: Chance) => {
     const parts = [...storage.files.keys()].filter((path) => path.includes(".parts/"));
     for (let n = chance(3) ? chance(3) : parts.length; n >= 0; n--) {
       const [path] = parts.splice(chance(parts.length || 1), 1);
@@ -433,15 +476,16 @@ async function play(seed: number, make: () => FakeStorage) {
   };
   /** Before and after everything a page does: it may close there, or something else happen. */
   const step = async (one: Device, tab: Page, what: string) => {
+    const { chance } = tab;
     if (tab.dead) throw new Closed();
     if (!faults) return;
     if (chance(60) === 0) {
       log.push(`${nameOf(one)} closes: ${what}`);
       tab.die();
     }
-    if (chance(25) === 0) edit(one);
-    if (!erases && chance(150) === 0) await destroying(putBack);
-    if (!erases && chance(300) === 0) await destroying(lose);
+    if (chance(25) === 0) edit(one, chance);
+    if (!erases && chance(150) === 0) await destroying(() => putBack(chance));
+    if (!erases && chance(300) === 0) await destroying(() => lose(chance));
     if (!nested && chance(25) === 0) {
       nested = true;
       const other = devices[(devices.indexOf(one) + 1) % 3];
@@ -463,6 +507,7 @@ async function play(seed: number, make: () => FakeStorage) {
   const answerOf =
     (one: Device, tab: Page): Fetch =>
     async (url, init) => {
+      const { chance } = tab;
       const { method, path } = storage.about(url, init);
       const what = `${method} ${path.slice(-24)}`;
       await step(one, tab, `before ${what}`);
@@ -489,14 +534,17 @@ async function play(seed: number, make: () => FakeStorage) {
         log.push(`${nameOf(one)} gets an older ${file}`);
         return answer;
       }
-      const was = method === "PUT" && file === FILE ? await readOf(FILE) : undefined;
+      const was = method === "PUT" && file ? await readOf(file) : undefined;
       const had = new Set(method === "PUT" && file ? await wholeIds(file, "all") : []);
       const answer = await storage.fetch(url, init);
       if (method === "PUT") {
         snapshot();
         const main = mains().find((main) => path.endsWith(`/${main}`));
-        if (main && answer.ok) await wrote(one, main, had);
-        if (was?.key === key && answer.ok) {
+        if (main && answer.ok) {
+          await wrote(one, main, had);
+          tellAside(main, was?.file, (await inside(main))?.file);
+        }
+        if (was?.path === FILE && was.key === key && answer.ok) {
           const { records } = ((await inside(FILE)) as { file: MainFile }).file;
           const removed = [...was.file.records].filter(([at]) => !records.has(at));
           await agreedTo(one, false, new Map(removed.map(([at, { tree }]) => [at, idOf(tree)])));
@@ -525,7 +573,7 @@ async function play(seed: number, make: () => FakeStorage) {
           db.transaction = ((...args: Parameters<typeof transaction>) => {
             if (tab.dead) throw new Closed();
             meanwhile?.();
-            if (faults && args[1] === "readwrite" && chance(60) === 0) {
+            if (faults && args[1] === "readwrite" && tab.chance(60) === 0) {
               log.push(`${nameOf(one)} closes: before writing in its database`);
               tab.die();
             }
@@ -605,6 +653,7 @@ async function play(seed: number, make: () => FakeStorage) {
   const appOf = (one: Device, tab: Tab): Adapter => {
     const { data } = one.d;
     const { page } = tab;
+    const { chance } = page;
     const part = (prefix: string): Adapter => {
       const all = memoryAdapter(data);
       const keyed = (records: Records) =>
@@ -691,13 +740,13 @@ async function play(seed: number, make: () => FakeStorage) {
               one.cutFrom = page.reads[0];
               page.die();
               // The user goes on from what was written, which no one has noted yet.
-              if (chance(2)) add(one);
+              if (chance(2)) add(one, chance);
             }
             if (faults && chance(12) === 0) {
               log.push(`${nameOf(one, tab)} wrote ${[...mine.keys()]}, and wants another pass`);
               tell?.();
-              if (chance(2)) add(one);
-              for (let n = chance(3); n > 0; n--) edit(one);
+              if (chance(2)) add(one, chance);
+              for (let n = chance(3); n > 0; n--) edit(one, chance);
               return false;
             }
             await step(one, page, "after writing in the app");
@@ -713,7 +762,7 @@ async function play(seed: number, make: () => FakeStorage) {
   /** Opens the app in a tab. */
   const open = (one: Device, i: 0 | 1) => {
     one.tabs[i]?.keep.close();
-    const own = page();
+    const own = page(branch(one.tabs[i]?.page.chance ?? one.chance));
     const tab: Tab = {
       page: own,
       keep: undefined as unknown as Keep,
@@ -751,6 +800,7 @@ async function play(seed: number, make: () => FakeStorage) {
     d.keep.close();
     return {
       d,
+      chance: branch(chance),
       updated,
       tabs: [] as unknown as [Tab, Tab],
       locks: locks(),
@@ -776,6 +826,7 @@ async function play(seed: number, make: () => FakeStorage) {
     i: 0 | 1 = 0,
   ): Promise<T | undefined> => {
     const tab = one.tabs[i].page.dead ? open(one, i) : one.tabs[i];
+    const { chance } = tab.page;
     one.deleted.clear();
     const result = await Promise.race([
       work(tab.keep, tab).catch((error) => {
@@ -794,7 +845,7 @@ async function play(seed: number, make: () => FakeStorage) {
       return undefined;
     }
     // The user goes on in the app before it syncs again.
-    if (faults) for (let n = chance(4); n > 0; n--) edit(one);
+    if (faults) for (let n = chance(4); n > 0; n--) edit(one, chance);
     if (one.tabs[i] === tab) open(one, i);
     // Or finds that it was better before, whatever it did since to the rest.
     if (one.cut.size > 0 && chance(2)) await copyBack(one);
@@ -806,6 +857,7 @@ async function play(seed: number, make: () => FakeStorage) {
    */
   const undo = async (one: Device, i: 0 | 1) => {
     const { data } = one.d;
+    const { chance } = one.tabs[i].page;
     const read = one.cutFrom;
     const { config } = await own(one, (d) => d.settings());
     const there = (await inside(FILE))?.file;
@@ -868,6 +920,7 @@ async function play(seed: number, make: () => FakeStorage) {
       tab.restoring = undefined;
     });
   const settle = async (one: Device, answer?: "keep" | "remove", i: 0 | 1 = 0) => {
+    const { chance } = one.tabs[i].page;
     let result = await act(one, (keep) => keep.sync(), i);
     for (let n = 0; result?.status === "question" && n < 5; n++) {
       if (!answer && chance(2)) {
@@ -927,7 +980,7 @@ async function play(seed: number, make: () => FakeStorage) {
     const setup = (i: 0 | 1, given?: string) =>
       act(
         one,
-        async (keep) => {
+        async (keep, { page: { chance } }) => {
           const where = place(chance(PLACES));
           const auto = chance(2) === 0;
           const first = await keep.configure(where, { ...(given ? { key: given } : {}), auto });
@@ -938,7 +991,7 @@ async function play(seed: number, make: () => FakeStorage) {
       );
     const auto: Op = [
       "setAuto",
-      (i) => act(one, (keep) => keep.setAuto(chance(2) === 0).catch(() => {}), i),
+      (i) => act(one, (keep, { page }) => keep.setAuto(page.chance(2) === 0).catch(() => {}), i),
     ];
     const settings: Op[] = [
       auto,
@@ -947,6 +1000,7 @@ async function play(seed: number, make: () => FakeStorage) {
       [
         "setup with a key",
         (i) => {
+          const { chance } = one.tabs[i].page;
           const given = `${String.fromCharCode(66 + (made++ % 20)).repeat(41)}${chance(2) ? "a" : "b"}A`;
           return setup(i, given);
         },
@@ -1068,8 +1122,9 @@ async function play(seed: number, make: () => FakeStorage) {
       await d.setSettings({ ...(config ? { config } : {}), setups: [...setups, more] });
     });
     for (const { key } of await keysOf(one)) one.gone.add(key);
+    const auto = chance(2) === 0;
     const others: ((keep: Keep) => Promise<unknown>)[] = [
-      (keep) => keep.setAuto(chance(2) === 0).catch(() => {}),
+      (keep) => keep.setAuto(auto).catch(() => {}),
       (keep) => keep.pause().catch(() => {}),
       (keep) => keep.disconnect().catch(() => {}),
       (keep) => keep.sync(),
@@ -1101,8 +1156,7 @@ async function play(seed: number, make: () => FakeStorage) {
       [all, true],
       [lasting, false],
     ] as const) {
-      const after = await everywhere(copies);
-      for (const id of had) if (!after.has(id)) settled.add(id);
+      destroyed(had, await everywhere(copies));
     }
     await connect(one);
   };
@@ -1113,12 +1167,11 @@ async function play(seed: number, make: () => FakeStorage) {
     log.push(`${folder} is deleted by hand`);
     for (const path of [...storage.files.keys()])
       if (path.startsWith(`${folder}/`)) storage.files.delete(path);
-    const after = await everywhere(false);
-    for (const id of before) if (!after.has(id)) settled.add(id);
+    destroyed(before, await everywhere(false));
   };
   const putAside = async (one: Device) => {
     const [item] = one.tabs[0].keep.state.aside;
-    log.push(`${nameOf(one)} puts ${item?.key} back`);
+    log.push(`${nameOf(one)} puts ${item?.key} back, set aside as ${item?.id}`);
     if (item) await restore(one, "aside", (keep) => keep.restoreAside(item.id));
   };
   /**
@@ -1133,7 +1186,7 @@ async function play(seed: number, make: () => FakeStorage) {
     const files = new Map(storage.files);
     const { length } = versions;
     await putAside(one);
-    edit(one);
+    edit(one, chance);
     storage.files.clear();
     const other = `${String.fromCharCode(66 + (made++ % 20)).repeat(41)}cA`;
     const done = await act(one, (keep) => keep.configure(target, { key: other, auto: false }));
@@ -1143,7 +1196,7 @@ async function play(seed: number, make: () => FakeStorage) {
     expect([...file.records.keys()].sort()).toEqual(
       [...one.d.data.keys()].filter((at) => one.updated || !/(^|:)m\//.test(at)).sort(),
     );
-    edit(one);
+    edit(one, chance);
     storage.files.clear();
     for (const [path, kept] of files) storage.files.set(path, kept);
     versions.length = length;
@@ -1167,7 +1220,7 @@ async function play(seed: number, make: () => FakeStorage) {
       const one = install(i === 0);
       devices.push(one);
       start(one);
-      for (let n = chance(4); n > 0; n--) edit(one);
+      for (let n = chance(4); n > 0; n--) edit(one, chance);
       faults = true;
       nested = i < 2;
       await connect(one);
@@ -1177,7 +1230,7 @@ async function play(seed: number, make: () => FakeStorage) {
       pass(chance(12) === 0 ? 31 * DAY : 1000);
       const one = devices[chance(3)] as Device;
       const what = chance(44);
-      if (what < 18) edit(one);
+      if (what < 18) edit(one, chance);
       else if (what < 34) await settle(one, undefined, chance(4) === 0 ? 1 : 0);
       else if (what === 34 && !one.updated) {
         log.push(`${nameOf(one)} is updated`);
@@ -1188,20 +1241,18 @@ async function play(seed: number, make: () => FakeStorage) {
       } else if (what === 36) {
         await copyBack(one);
       } else if ((what === 37 || what === 39) && !erases) {
-        await destroying(putBack);
+        await destroying(() => putBack(chance));
         // One that knows no later version goes on alone.
         for (let n = chance(5); n > 0; n--) {
-          edit(one);
+          edit(one, chance);
           await settle(one);
         }
       } else if (what === 38 && erases && chance(2)) {
         await forgotten(one);
       } else if (what === 38 && erases) {
         log.push(`${nameOf(one)} is erased`);
-        for (const copies of [true, false]) {
-          const after = await everywhere(copies, one);
-          for (const v of await everywhere(copies)) if (!after.has(v)) settled.add(v);
-        }
+        for (const copies of [true, false])
+          destroyed(await everywhere(copies), await everywhere(copies, one));
         // What another storage's records took the place of here, before it had got it: for the storage all share, that
         // was the user's own change, and the devices that still show it will take it.
         for (const v of await waitingElsewhere(one)) settled.add(v);
@@ -1214,7 +1265,7 @@ async function play(seed: number, make: () => FakeStorage) {
         // Settings that move, then back to the storage the three share.
         if (chance(4) === 0) await rekey(one);
         for (let n = chance(4); n >= 0; n--) {
-          if (chance(2)) edit(one);
+          if (chance(2)) edit(one, chance);
           await together(one);
           if (chance(2)) await heldBack(one);
           if (chance(6) === 0) await byHand(place(chance(PLACES)).folder);
@@ -1223,7 +1274,7 @@ async function play(seed: number, make: () => FakeStorage) {
       }
       await guard();
     }
-    if (!erases && chance(2)) await destroying(lose);
+    if (!erases && chance(2)) await destroying(() => lose(chance));
     log.push("--- nothing fails any more ---");
     faults = false;
     for (const one of devices) {
