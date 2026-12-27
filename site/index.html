@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>localkeep: encrypted backup and sync for local-first web apps</title>
+<meta name="description" content="Back up a web app's IndexedDB or localStorage to a private GitHub repository or an S3 bucket, encrypted in the browser and merged between devices.">
+<link rel="canonical" href="https://maxgfr.github.io/localkeep/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="localkeep">
+<meta property="og:title" content="localkeep: encrypted backup and sync for local-first web apps">
+<meta property="og:description" content="Back up a web app's IndexedDB or localStorage to a private GitHub repository or an S3 bucket, encrypted in the browser and merged between devices.">
+<meta property="og:url" content="https://maxgfr.github.io/localkeep/">
+<meta property="og:image" content="https://maxgfr.github.io/localkeep/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="localkeep. Your users' data lives in one browser. Keep a copy they own.">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"localkeep","url":"https://maxgfr.github.io/localkeep/","description":"Back up a web app's IndexedDB or localStorage to a private GitHub repository or an S3 bucket, encrypted in the browser and merged between devices.","image":"https://maxgfr.github.io/localkeep/og.png","version":"%VERSION%","codeRepository":"https://github.com/maxgfr/localkeep","programmingLanguage":"TypeScript","runtimePlatform":"Web browser","license":"https://opensource.org/licenses/MIT","inLanguage":"en","isAccessibleForFree":true,"sameAs":["https://github.com/maxgfr/localkeep","https://www.npmjs.com/package/localkeep"],"author":{"@type":"Person","name":"maxgfr","url":"https://github.com/maxgfr"}}</script>
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="favicon.ico" sizes="48x48">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="main.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <a class="brand" href="#main"><img src="favicon.svg" alt="" width="28" height="28">localkeep</a>
+  <span class="version">%VERSION%</span>
+  <nav class="links" aria-label="Main">
+    <a href="#demo">Demo</a>
+    <a href="#install">Install</a>
+    <a href="#limits">Limits</a>
+    <a href="https://github.com/maxgfr/localkeep">GitHub</a>
+    <a href="https://www.npmjs.com/package/localkeep">npm</a>
+  </nav>
+</header>
+
+<main id="main">
+
+<section class="hero">
+  <h1>Your users’ data lives in one browser. Keep a copy they own.</h1>
+  <div class="lead">
+    <p>Local-first apps keep everything in IndexedDB or localStorage. Clear the site’s data, lose the laptop, change
+      browser, and it is gone.</p>
+    <p>localkeep is a small library that backs those records up to <strong>the user’s own</strong> private GitHub
+      repository or S3 bucket, encrypted before they leave the page, and merges them between devices. It exports to a
+      file too. No account, no server of ours, off until the user turns it on.</p>
+  </div>
+</section>
+
+<section class="demo" id="demo" aria-labelledby="demo-title">
+  <div class="intro">
+    <h2 id="demo-title">Two devices, one sealed file</h2>
+    <p>This is the library itself, running twice in this page. The storage in the middle is a stand-in for GitHub, held
+      in memory. <strong>Nothing is stored or sent anywhere</strong>: the page’s own policy forbids every network call,
+      and a reload starts it again.</p>
+  </div>
+  <noscript><p class="wait">The demo is the only part of this page that needs JavaScript.</p></noscript>
+  <p class="wait" id="wait" role="status" hidden>Loading the library…</p>
+  <div id="stage" hidden>
+    <fieldset class="tries">
+      <legend>Change something, here or in the lists, then sync</legend>
+      <button type="button" id="try-both">Tick on one, rename on the other</button>
+      <button type="button" id="try-clash">Rename the same item on both</button>
+      <button type="button" id="try-empty">Erase the phone</button>
+    </fieldset>
+    <div class="devices">
+      <section class="device" id="phone" aria-labelledby="phone-name"></section>
+      <section class="storage" aria-labelledby="storage-name">
+        <h3 id="storage-name">Your storage</h3>
+        <p class="path">localkeep/packing.lk</p>
+        <p class="hex" id="hex" aria-hidden="true"></p>
+        <p class="about" id="about"></p>
+        <button type="button" class="main" id="sync-both">Sync both</button>
+      </section>
+      <section class="device" id="laptop" aria-labelledby="laptop-name"></section>
+    </div>
+    <div class="settings">
+      <div>
+        <h3>The panel your users get</h3>
+        <p>A web component, in English and French, that takes your app’s colours. This one runs the demo: what was set
+          aside, the safety copies, the questions a sync asks and the setup code are all real.</p>
+        <fieldset class="which">
+          <legend>Settings of</legend>
+          <label><input type="radio" name="which" value="phone" checked> the phone</label>
+          <label><input type="radio" name="which" value="laptop"> the laptop</label>
+        </fieldset>
+      </div>
+      <div id="panel"></div>
+    </div>
+  </div>
+</section>
+
+<section class="how" aria-labelledby="how-title">
+  <h2 id="how-title">How it works</h2>
+  <ol>
+    <li>
+      <h3>Your app keeps its own store</h3>
+      <p>You tell localkeep which object stores or localStorage keys matter. It reads them, and writes back only what
+        another device changed.</p>
+    </li>
+    <li>
+      <h3>The records are sealed in the page</h3>
+      <p>They leave as one compressed, encrypted file, under a key made on the device. The storage only replaces it if
+        nobody else wrote since.</p>
+    </li>
+    <li>
+      <h3>Each device merges, record by record</h3>
+      <p>It compares with the version both started from, so deletions need no tombstones. When two edits clash, one is
+        kept and the other set aside, never dropped.</p>
+    </li>
+  </ol>
+</section>
+
+<section class="install" id="install" aria-labelledby="install-title">
+  <div>
+    <h2 id="install-title">Install</h2>
+    <pre><code>npm install localkeep</code></pre>
+    <p>No bundler? Every <a href="https://github.com/maxgfr/localkeep/releases">release</a> has
+      <code>localkeep.min.js</code> and <code>localkeep-pqbox.min.js</code>: serve them side by side.</p>
+    <p><code>localkeep/switch</code> is about a kilobyte: with it, an app loads nothing else while sync is off.</p>
+    <p>Works in browsers that have Web Locks, so every one since 2022. The page’s policy must allow WebAssembly
+      (<code>'wasm-unsafe-eval'</code>).</p>
+  </div>
+  <div>
+    <h3 class="caption">The smallest use</h3>
+    <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls on a narrow screen -->
+    <pre tabindex="0"><code>import { createKeep, idbAdapter } from "localkeep";
+import { mountPanel } from "localkeep/panel";
+
+const keep = createKeep({
+  adapter: idbAdapter({
+    app: "tick", <i>// names the file, never changes</i>
+    schema: 1,
+    open: () => openDatabase(), <i>// your own connection</i>
+    stores: ["tasks", "lists"],
+  }),
+  onApplied: () => refresh(), <i>// a sync changed the data</i>
+});
+mountPanel(document.querySelector("#settings"), keep);
+
+<i>// after each write of your app</i>
+keep.changed();</code></pre>
+    <p>localStorage, several stores at once, your own store, merging inside a record: see the
+      <a href="https://github.com/maxgfr/localkeep#use">documentation</a>.</p>
+  </div>
+</section>
+
+<section class="limits" id="limits" aria-labelledby="limits-title">
+  <h2 id="limits-title">What is protected, and what is not</h2>
+  <div class="sides">
+    <div>
+      <h3>Protected</h3>
+      <ul>
+        <li><strong>The contents.</strong> The storage only holds sealed files (XChaCha20-Poly1305, by
+          <a href="https://github.com/maxgfr/pqbox">pqbox</a>). The key is made on the device and is never sent to it.</li>
+        <li><strong>Both sides of a conflict.</strong> The version that loses is set aside for every device, and what a
+          sync replaces is kept as a safety copy in the browser.</li>
+        <li><strong>Against a mass deletion.</strong> A sync that would remove a lot, or a device that is suddenly empty,
+          asks first.</li>
+        <li><strong>Against overwriting.</strong> A storage that ignores conditional writes is refused at setup, and so
+          is a public repository.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Not protected</h3>
+      <ul>
+        <li><strong>A lost key.</strong> Nobody can recover it. The setup code holds the key and the credentials: treat
+          it as a password.</li>
+        <li><strong>An unlocked browser, or hostile code in your app.</strong> Both can read what the app can read. The
+          stored credentials are only safe from a copy of the database.</li>
+        <li><strong>What the storage can see.</strong> The app’s name, how many files, their sizes and when they change.
+          It can delete them, or hand a new device an older version.</li>
+        <li><strong>Safety copies and names, on the device.</strong> In clear in the browser, unless your app gives a
+          key of its own. A backup file without a passphrase is readable by anyone.</li>
+        <li><strong>No independent audit.</strong> Neither localkeep nor pqbox has had one.</li>
+      </ul>
+    </div>
+  </div>
+  <p>The whole of it is in the
+    <a href="https://github.com/maxgfr/localkeep#security-model">security model</a>, with
+    <a href="https://github.com/maxgfr/localkeep#what-it-does-when-things-go-wrong">what happens when things go wrong</a>.</p>
+</section>
+
+</main>
+
+<footer>
+  <p>localkeep %VERSION%, MIT license.</p>
+  <p class="links"><a href="https://github.com/maxgfr/localkeep">Source</a> <a href="https://www.npmjs.com/package/localkeep">npm</a>
+    <a href="https://github.com/maxgfr/localkeep/releases">Releases</a>
+    <a href="https://github.com/maxgfr/localkeep/issues">Issues</a></p>
+</footer>
+</body>
+</html>

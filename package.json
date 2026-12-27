@@ -60,6 +60,7 @@
   ],
   "scripts": {
     "build": "rm -rf build dist && tsc && tsc -p tsconfig.node.json && bun scripts/bundle.ts",
+    "site": "bun run build && bun scripts/site.ts",
     "test": "bun test src",
     "test:e2e": "playwright test",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.test.json",

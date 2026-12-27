@@ -49,6 +49,6 @@ jobs:
       - name: Install the browser
         run: bunx playwright install --with-deps ${{ matrix.browser }}
       - name: Build
-        run: bun run build
+        run: bun run site
       - name: Test in the browser
         run: bun run test:e2e --project ${{ matrix.browser }}

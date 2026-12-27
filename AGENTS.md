@@ -12,7 +12,8 @@ bun run lint        # lint:fix writes
 bun run typecheck
 bun run test
 bun run build       # build/ and dist/
-bun run test:e2e    # after a build; --project chromium, firefox or webkit
+bun run site        # the same, and _site/, the presentation page
+bun run test:e2e    # after `site`; --project chromium, firefox or webkit
 bun run release:files
 ```
 
@@ -55,10 +56,13 @@ bun run release:files
 - `src/panel.ts`, `src/messages.ts` - `<localkeep-panel>`; no HTML from text and no inline style, so it works under
   Trusted Types and a strict CSP; every message in `en` and `fr`
 - `build/` is the package that npm installs, `dist/` the single-file build (`scripts/bundle.ts`)
+- `site/` - https://maxgfr.github.io/localkeep/: static, but for a demo that runs two keeps of the built library in memory.
+  `scripts/site.ts` assembles it with the version of `package.json`, `pages.yml` deploys it. In no package nor release; a
+  push that only changes it releases nothing, the version being out
 - In the file: `wanted`, contents a device could not read, for whoever has them to send again; `parts`, the name of every
   large file ever used. Nothing deletes any, on purpose: no device can know that no other needs it. One used again is
   read first: it may be gone
-- Tests: `bun run test` (fake storages in `src/__tests__/fakes.ts`), `bun run build && bun run test:e2e` (Chromium,
+- Tests: `bun run test` (fake storages in `src/__tests__/fakes.ts`), `bun run site && bun run test:e2e` (Chromium,
   Firefox and WebKit, 2 workers). `losses.test.ts` has each way to lose data that was ever found; `converge.test.ts`
   runs random histories on three devices of two tabs with every fault at every step. After any change to the engine, run
   many of them: `LOCALKEEP_RUNS=200 bun test src/__tests__/converge.test.ts` takes five minutes (`LOCALKEEP_SEED` is the

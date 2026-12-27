@@ -1,5 +1,7 @@
 # localkeep
 
+**[Presentation and live demo](https://maxgfr.github.io/localkeep/)**
+
 Backup and sync for web apps that keep everything in the browser. The user's IndexedDB or localStorage data goes,
 encrypted on the device, to a storage **they** own: a private GitHub repository, any S3-compatible bucket, or a file.
 Off by default, no server of ours.

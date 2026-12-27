@@ -51,6 +51,11 @@ Bun.serve({
           },
         },
       );
+    // The presentation page, where GitHub Pages puts it.
+    if (pathname.startsWith("/localkeep/")) {
+      const name = pathname.slice("/localkeep/".length) || "index.html";
+      return new Response(Bun.file(`_site/${name}`));
+    }
     const file = files[pathname];
     if (file) return new Response(Bun.file(file));
     if (pathname === "/anything.html")
