@@ -159,8 +159,8 @@ export function gitlabRemote(t: GitlabTarget, app: string, net: Net): Remote {
       headers: { authorization: `Bearer ${t.token}`, ...(a.body ? JSON_BODY : {}) },
     });
   /** As it is stored: in JSON, GitLab gives the text it takes the bytes for. */
-  const file = async (path: string, method: "GET" | "HEAD") => {
-    const a = await call(`/repository/files/${encodePart(path)}/raw?ref=HEAD`, { method });
+  const file = async (path: string, method: "GET" | "HEAD", ref = "HEAD") => {
+    const a = await call(`/repository/files/${encodePart(path)}/raw?ref=${ref}`, { method });
     if (a.status === 404) return undefined;
     if (!a.ok) throw refused(a);
     return a;
@@ -177,8 +177,8 @@ export function gitlabRemote(t: GitlabTarget, app: string, net: Net): Remote {
     return a && { bytes: a.bytes, version: versionOf(a) };
   };
   /** The version alone. */
-  const peek = async (path: string): Promise<string | undefined> => {
-    const a = await file(path, "HEAD");
+  const peek = async (path: string, ref?: string): Promise<string | undefined> => {
+    const a = await file(path, "HEAD", ref);
     return a && versionOf(a);
   };
 
@@ -190,6 +190,14 @@ export function gitlabRemote(t: GitlabTarget, app: string, net: Net): Remote {
     if (about.visibility !== "private") throw new KeepError("public");
     branch = about.default_branch || "main";
     return branch;
+  };
+  /** The last commit; undefined in an empty repository. */
+  const lastCommit = async () => {
+    const name = encodeURIComponent(branch ?? (await open()));
+    const a = await call(`/repository/commits/${name}?stats=false`);
+    if (a.status === 404) return undefined;
+    if (!a.ok) throw refused(a);
+    return json<{ id: string }>(a).id;
   };
   type Action = { action: string; file_path: string; [more: string]: string };
   const commit = async (...actions: Action[]) =>
@@ -233,16 +241,17 @@ export function gitlabRemote(t: GitlabTarget, app: string, net: Net): Remote {
         const a = await commit(...actions);
         if (a.ok) return;
         if (a.status !== 400 || denied(a)) throw failure(a);
-        const again = (n: number) => partPath(t, app, `again-${last}-${n}`);
-        // Before the turn, that is before the file: once another device took it, the file is no longer this version either.
-        let n = 1;
-        if (version !== undefined) while (await peek(again(n))) n++;
-        const gone = version !== undefined && (await peek(turn(blob).file_path)) === undefined;
-        if ((await peek(main)) !== version) throw new KeepError("conflict", "conflict", 400);
+        // All seen in one commit: a server may be late, by more for one file than for another.
+        const at = await lastCommit();
+        const seen = async (path: string) => (at ? peek(path, at) : undefined);
+        if ((await seen(main)) !== version) throw new KeepError("conflict", "conflict", 400);
         if (i === RETRIES) throw refused(a);
-        if (gone) {
-          // Put back by hand, without its turn. Of two devices that make it, git takes one, and each has a
-          // number that serves once: a call that comes late must not bring back a turn that was taken meanwhile.
+        if (version !== undefined && !(await seen(turn(blob).file_path))) {
+          // Put back by hand, without its turn: made again under a number that serves once, that git gives to one device.
+          // One that is late, or that saw an old commit, must not bring back a turn that was taken since.
+          const again = (n: number) => partPath(t, app, `again-${last}-${n}`);
+          let n = 1;
+          while (await seen(again(n))) n++;
           const made = await commit(turn(blob), { ...turn(blob), file_path: again(n) });
           if (!made.ok && made.status !== 400) throw failure(made);
         } else await net.rest(REST_MS);

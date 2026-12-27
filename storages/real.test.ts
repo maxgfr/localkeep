@@ -123,6 +123,39 @@ else {
     LONG,
   );
 
+  if (target.kind === "gitlab")
+    it("a file whose turn was deleted by hand is written over all the same, by one device", async () => {
+      const api = `${target.url}/api/v4/projects/${encodeURIComponent(target.repo)}/repository`;
+      const headers = {
+        authorization: `Bearer ${target.token}`,
+        "content-type": "application/json",
+      };
+      const branch = "main";
+      const tree = `${api}/tree?recursive=true&per_page=100&page=`;
+      for (let times = 0; times < 2; times++) {
+        const last = await app("tick").read();
+        const paths: string[] = [];
+        for (let page = 1; ; page++) {
+          const found = (await (await fetch(tree + page, { headers })).json()) as {
+            path: string;
+          }[];
+          paths.push(...found.map(({ path }) => path));
+          if (found.length < 100) break;
+        }
+        const actions = paths
+          .filter((path) => path.includes("tick.parts/turn-"))
+          .map((file_path) => ({ action: "delete", file_path }));
+        expect(actions).toHaveLength(1);
+        const body = JSON.stringify({ branch, commit_message: "by hand", actions });
+        const deleted = await fetch(`${api}/commits`, { method: "POST", headers, body });
+        expect(deleted.status).toBe(201);
+        const done = await Promise.allSettled(
+          [some(200), some(200)].map((bytes) => app("tick").write(bytes, last?.version)),
+        );
+        expect(done.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+      }
+    }, 60_000);
+
   it("says that the credentials are refused", async () => {
     const field =
       "token" in target ? "token" : "password" in target ? "password" : "secretAccessKey";

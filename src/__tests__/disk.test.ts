@@ -214,7 +214,10 @@ describe("a folder of the device", () => {
       Object.fromEntries(
         [...new Set([l, r].flatMap((v) => Object.keys(v as object)))]
           .sort()
-          .map((name) => [name, n(l, name) + n(r, name) - n(base, name)]),
+          .map((name) => [
+            name,
+            name === "file" ? (l as { file: Bytes }).file : n(l, name) + n(r, name) - n(base, name),
+          ]),
       );
     type Copy = { d: TestDevice; folder: FakeFolder };
     /** Devices that are up to date, each with its own copy of the folder. */
@@ -406,6 +409,192 @@ describe("a folder of the device", () => {
       for (const { d } of [a, b]) expect(d.data.has("n/2")).toBe(true);
     });
 
+    const partsOf = (one: Copy) =>
+      (one.folder.dir.get("localkeep") as Dir).get("tick.parts") as Dir | undefined;
+    /** The large contents come after the file, when the program gets to them. */
+    const bringParts = (from: Copy, to: Copy) => {
+      const within = to.folder.dir.get("localkeep") as Dir;
+      const there = partsOf(to) ?? new Map();
+      within.set("tick.parts", there);
+      for (const [name, part] of partsOf(from) ?? []) there.set(name, part);
+    };
+    const stop = (one: Copy) => {
+      one.folder.before = (what) => {
+        if (what === "write tick.lk") throw error("QuotaExceededError");
+      };
+      return () => {
+        one.folder.before = () => {};
+      };
+    };
+
+    it("a record whose content had not come is not taken for deleted", async () => {
+      const [a, b, c] = await several(3, { "n/1": { n: 1 } });
+      const file = some(7, 70_000);
+      a.d.data.set("n/2", { file });
+      await sync(a);
+      await bring(a, b);
+      expect(b.d.data.has("n/2")).toBe(false);
+      c.d.data.set("n/3", { n: 3 });
+      await sync(c);
+      await bring(c, b);
+      bringParts(a, b);
+      b.d.data.set("n/4", { n: 4 });
+      await sync(b);
+      await bring(b, a);
+      expect(a.d.data.get("n/2")).toEqual({ file });
+      bringParts(a, b);
+      await bring(a, b);
+      expect(b.d.data).toEqual(a.d.data);
+    });
+
+    it("nor is a change whose content had not come undone", async () => {
+      const [a, b, c] = await several(3, { "n/1": { n: 1 }, "n/2": { n: 2 } });
+      const file = some(7, 70_000);
+      a.d.data.set("n/2", { file, n: 2 });
+      await sync(a);
+      await bring(a, b);
+      c.d.data.set("n/3", { n: 3 });
+      await sync(c);
+      await bring(c, b);
+      b.d.data.set("n/4", { n: 4 });
+      await sync(b);
+      await bring(b, a);
+      const { aside } = a.d.keep.state;
+      expect(a.d.data.has("n/2")).toBe(true);
+      if (!("file" in (a.d.data.get("n/2") as object)))
+        await a.d.keep.restoreAside((aside[0] as { id: string }).id);
+      expect(a.d.data.get("n/2")).toEqual({ file, n: 2 });
+    });
+
+    it("a record taken in after its file is merged from what it was in that one", async () => {
+      const [a, b] = await several(2, { "n/1": { n: 1 } });
+      const file = some(7, 70_000);
+      a.d.data.set("n/2", { file, n: 10 });
+      await sync(a);
+      await bring(a, b);
+      bringParts(a, b);
+      await sync(b);
+      expect(n(b.d.data.get("n/2"))).toBe(10);
+      a.d.data.set("n/2", { file, n: 11 });
+      b.d.data.set("n/2", { file, n: 12 });
+      await sync(a);
+      await sync(b);
+      await bring(a, b);
+      expect([11, 12, 13]).toContain(n(b.d.data.get("n/2")));
+      expect(n(b.d.data.get("n/2")) === 13 || b.d.keep.state.aside.length === 1).toBe(true);
+    });
+
+    it("a file that forgot some of what it was made of is no start", async () => {
+      const [a, b, c] = await several(3, { "n/1": { n: 10 }, "n/2": { n: 0 } });
+      add(a);
+      add(b, 2);
+      await sync(a);
+      await sync(b);
+      await bring(b, c);
+      await bring(a, c);
+      expect(n(c.d.data.get("n/1"))).toBe(13);
+      add(b, 4);
+      for (let i = 0; i < 997; i++) {
+        b.d.data.set("n/2", { n: i + 1 });
+        await sync(b);
+      }
+      await bring(b, a);
+      await bring(a, c);
+      const total = n(c.d.data.get("n/1"));
+      expect([13, 16, 17]).toContain(total);
+      expect(total === 17 || c.d.keep.state.aside.length > 0).toBe(true);
+    }, 30_000);
+
+    it("a merge that another device made too is not made twice", async () => {
+      for (const since of [0, 100]) {
+        const [a, b, c] = await several(3, { "n/1": { n: 10 } });
+        add(a);
+        add(b, 2);
+        await sync(a);
+        await sync(b);
+        await bring(a, c);
+        fileOf(a.folder).bytes = fileOf(b.folder).bytes;
+        const go = stop(a);
+        expect(await a.d.keep.sync()).toMatchObject({ error: { code: "quota" } });
+        go();
+        expect(n(a.d.data.get("n/1"))).toBe(13);
+        if (since) add(a, since);
+        add(c, 4);
+        await sync(c);
+        await bring(b, c);
+        expect(n(c.d.data.get("n/1"))).toBe(17);
+        await bring(c, a);
+        if (since) {
+          expect([113, 17]).toContain(n(a.d.data.get("n/1")));
+          expect(a.d.keep.state.aside).toHaveLength(1);
+        } else expect([a.d.data, a.d.keep.state.aside]).toEqual([c.d.data, []]);
+      }
+    });
+
+    it("what the user did before a merge that was not written is not taken for the others'", async () => {
+      const [a, b, c] = await several(3, { "n/1": { n: 10 } });
+      add(a);
+      add(b, 2);
+      await sync(a);
+      await sync(b);
+      await bring(a, c);
+      add(a, 100);
+      a.d.data.set("n/new", { n: 1 });
+      fileOf(a.folder).bytes = fileOf(b.folder).bytes;
+      const go = stop(a);
+      await a.d.keep.sync();
+      go();
+      await bring(b, c);
+      await bring(c, a);
+      expect(a.d.data.has("n/new")).toBe(true);
+      expect(n(a.d.data.get("n/1")) === 113 || a.d.keep.state.aside.length === 1).toBe(true);
+    });
+
+    it("what came back with an older file stays when nothing else was written", async () => {
+      for (const stopped of [false, true]) {
+        const [a, b] = await several(2, { "n/1": { n: 1 }, "n/2": { n: 2 } });
+        const before = fileOf(a.folder).bytes;
+        a.d.data.delete("n/2");
+        await sync(a);
+        await bring(a, b);
+        fileOf(a.folder).bytes = before;
+        const go = stopped ? stop(a) : () => {};
+        await a.d.keep.sync();
+        go();
+        expect(a.d.data.has("n/2")).toBe(true);
+        b.d.data.set("n/3", { n: 3 });
+        await sync(b);
+        await bring(b, a);
+        await bring(a, b);
+        for (const { d } of [a, b])
+          expect(Object.keys(plain(d.data))).toEqual(["n/1", "n/2", "n/3"]);
+      }
+    });
+
+    it("two new records under one number are two, whoever reads the other's file first", async () => {
+      const fork: Adapter["fork"] = (_, value, seed) => [`n/${seed}`, value];
+      const devices = [0, 1].map(() => device(nothing, { fork }, { folders: chosen() }));
+      const [a, b] = devices as [TestDevice, TestDevice];
+      const [mine, theirs] = [new FakeFolder("Drive"), new FakeFolder("Drive")];
+      a.data.set("n/0", "both");
+      await ok(a.keep.configure({ kind: "disk", handle: real(mine) }));
+      theirs.dir.set("localkeep", structuredClone(mine.dir.get("localkeep") as Dir));
+      await ok(b.keep.useSetupCode(await a.keep.setupCode(), real(theirs)));
+      a.data.set("n/1", "from a");
+      b.data.set("n/1", "from b");
+      await ok(a.keep.sync());
+      await ok(b.keep.sync());
+      for (let i = 0; i < 4; i++) {
+        const [one, two] = [fileOf(mine).bytes, fileOf(theirs).bytes];
+        fileOf(mine).bytes = two;
+        fileOf(theirs).bytes = one;
+        await ok(a.keep.sync());
+        await ok(b.keep.sync());
+      }
+      expect([...a.data.values()].sort()).toEqual(["both", "from a", "from b"]);
+      expect(plain(b.data)).toEqual(plain(a.data));
+    });
+
     it("more versions than a file remembers", async () => {
       const [a, b] = await several(2, { "n/1": { n: 10 } });
       for (let i = 0; i < 999; i++) {
@@ -488,7 +677,17 @@ describe("a folder of the device", () => {
           if (what === 0) {
             const name = `by ${++made}`;
             total[name] = 1;
-            one.d.data.set("n/1", { ...(one.d.data.get("n/1") as object), [name]: 1 });
+            const files = [...one.d.data.keys()].filter((k) => k.startsWith("n/file"));
+            const key = files[chance(files.length + 1)] ?? "n/1";
+            one.d.data.set(key, { ...(one.d.data.get(key) as object), [name]: 1 });
+          } else if (what === 6 && seed % 3 === 0) {
+            const key = `n/file ${++made}`;
+            one.d.data.set(key, { file: some(made, 70_000) });
+            expected.add(key);
+          } else if (what === 7 && seed % 3 === 0) {
+            const other = pick();
+            if (one !== other) bringParts(other, one);
+            await sync(one);
           } else if (what === 1) {
             const key = `n/new ${++made}`;
             one.d.data.set(key, { n: 1 });
@@ -523,10 +722,12 @@ describe("a folder of the device", () => {
             await sync(one);
           } else await sync(one);
         }
+        for (const one of all) for (const other of all) if (one !== other) bringParts(one, other);
         for (let round = 0; round < 3; round++)
           for (const [i, one] of all.entries()) {
             const other = all[(i + 1) % 3] as Copy;
             await sync(one);
+            bringParts(one, other);
             if (!(await isLate(one, other))) await bring(one, other);
           }
         // Once all have seen all, nobody writes any more.
@@ -539,7 +740,10 @@ describe("a folder of the device", () => {
           // Whatever each has taken from the others, nothing is lost, and nothing counts twice.
           for (const key of expected)
             expect([seed, key, d.data.has(key)]).toEqual([seed, key, true]);
-          const counts = d.data.get("n/1") as Record<string, number>;
+          const counts: Record<string, number> = {};
+          for (const value of d.data.values())
+            for (const [name, times] of Object.entries(value as Record<string, number>))
+              if (name.startsWith("by ")) counts[name] = (counts[name] ?? 0) + times;
           for (const [name, times] of Object.entries(counts))
             expect([seed, name, times <= 1]).toEqual([seed, name, true]);
           const missing = Object.keys(total).filter((k) => k !== "n" && !((counts[k] ?? 0) > 0));

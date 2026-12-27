@@ -232,6 +232,32 @@ describe("storages", () => {
     expect(turns()).toEqual([`localkeep/tick.parts/turn-${gitName(other)}`]);
   });
 
+  it("GitLab: nor by a device that a server late by some commits answers", async () => {
+    let slip = async () => {};
+    const s = fakeGitlab({ between: () => slip() });
+    const [a, b, c] = [remoteOf(s), remoteOf(s), remoteOf(s)];
+    await a.write(bytes, undefined);
+    const version = (await a.read())?.version;
+    for (const path of s.files.keys()) if (path.includes("turn-")) s.files.delete(path);
+    const headers = { authorization: "Bearer T" };
+    const last = "https://gitlab.com/api/v4/projects/me%2Fdata/repository/commits/main";
+    const old = await (await s.fetch(last, { headers })).json();
+    slip = async () => {
+      slip = async () => {};
+      // `a` has passed GitLab's own check. `c` makes the turn again, and takes it.
+      await c.write(other, version);
+      let late = 2;
+      s.before = (method, path) =>
+        method === "GET" && path.endsWith("/commits/main") && late-- > 0 ? json(old) : undefined;
+      await expect(b.write(new Uint8Array([9]), version)).rejects.toMatchObject({
+        code: "conflict",
+      });
+      expect(late).toBeLessThan(1);
+    };
+    await expect(a.write(bytes, version)).rejects.toMatchObject({ code: "conflict" });
+    expect((await a.read())?.bytes).toEqual(other);
+  });
+
   it("GitLab: a turn that is gone a second time is made again too", async () => {
     const s = fakeGitlab();
     const remote = remoteOf(s);

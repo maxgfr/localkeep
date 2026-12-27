@@ -49,6 +49,11 @@ export interface Base {
   own?: boolean;
   /** Versions of the file that it does not name and that are in the app's data too: another copy of a folder had them. */
   ahead?: string[];
+  /**
+   * With `ahead`, the records that are not as this file has them: what the app holds, where it comes from those
+   * versions alone. A file that names them all has it too.
+   */
+  merged?: Map<string, string>;
 }
 
 /** A writing whose answer did not come: the base once it has arrived, and the version it was to replace. */

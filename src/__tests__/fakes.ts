@@ -19,6 +19,7 @@ export interface FakeStorage {
 interface Received {
   method: string;
   path: string;
+  query: URLSearchParams;
   headers: Headers;
   body: Uint8Array<ArrayBuffer>;
 }
@@ -37,6 +38,7 @@ function storage(
   const receive = (url: string, init: RequestInit): Received => ({
     method: init.method ?? "GET",
     path: decodeURIComponent(new URL(url).pathname),
+    query: new URL(url).searchParams,
     headers: new Headers(init.headers),
     body: bytesOf(init.body ?? ""),
   });
@@ -234,6 +236,8 @@ export function fakeGitlab({
   const project = "/api/v4/projects/me/data";
   /** None until the first commit makes it. */
   let main: string | null = null;
+  /** The files as they were at each commit that was asked for. */
+  const seen = new Map<string, FakeStorage["files"]>();
   const target: TargetInput = {
     kind: "gitlab",
     url: "https://gitlab.com",
@@ -246,8 +250,18 @@ export function fakeGitlab({
       if (r.headers.get("authorization") !== "Bearer T") return json({}, 401);
       if (r.path === project) return json({ visibility, default_branch: main });
       const files = `${project}/repository/files/`;
+      if (main && r.method === "GET" && r.path === `${project}/repository/commits/${main}`) {
+        const id = hashOf("sha1", `commit ${seen.size}`);
+        seen.set(id, new Map(s.files));
+        return json({ id });
+      }
+      if (r.method === "GET" && r.path.startsWith(`${project}/repository/commits/`))
+        return json({ message: "404 Commit Not Found" }, 404);
       if (r.path.startsWith(files) && r.path.endsWith("/raw")) {
-        const file = s.files.get(r.path.slice(files.length, -"/raw".length));
+        const ref = r.query.get("ref") ?? "";
+        const file = (ref === "HEAD" ? s.files : seen.get(ref))?.get(
+          r.path.slice(files.length, -"/raw".length),
+        );
         if (!file) return new Response(r.method === "HEAD" ? null : "{}", { status: 404 });
         return new Response(r.method === "HEAD" ? null : (file.bytes as Uint8Array<ArrayBuffer>), {
           headers: {

@@ -240,7 +240,8 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
       keyId: id,
       auto: config.auto,
       question: asked?.question,
-      last: meta.last,
+      // The same object while it is the same sync: who compares the two sees no change.
+      last: meta.last?.getTime() === state.last?.getTime() ? state.last : meta.last,
       skipped: meta.skipped ?? [],
       aside: (meta.aside ?? []).map((a) => ({ ...a, at: new Date(a.at) })),
     });

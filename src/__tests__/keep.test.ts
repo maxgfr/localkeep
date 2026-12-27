@@ -40,6 +40,23 @@ afterEach(() => {
   for (const keep of open.splice(0)) keep.close();
 });
 
+it("the last sync is one object as long as it is the same one", async () => {
+  const s = fakeGithub();
+  const d = device(s.fetch);
+  open.push(d.keep);
+  await d.keep.configure(s.target, { auto: false });
+  const { last } = d.keep.state;
+  expect(last).toBeDefined();
+  await d.keep.setAuto(true);
+  s.before = () => new Response("{}", { status: 503 });
+  await d.keep.sync();
+  expect(d.keep.state.last).toBe(last);
+  delete s.before;
+  pass(1_000);
+  await d.keep.sync();
+  expect(d.keep.state.last).not.toBe(last);
+});
+
 describe("automatic syncs", () => {
   const start = async (env: Partial<Env> = {}) => {
     const s = fakeGithub();
