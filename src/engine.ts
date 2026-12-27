@@ -858,8 +858,8 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
         await remote.write(sealed, found?.version);
       } catch (error) {
         if (!(error instanceof KeepError) || error.code !== "conflict") throw error;
-        // This one is not there; those before may be.
-        await device.set(sentKey(id), sent);
+        // This one is not there; those before may be. Nor is it known after a failure of the server's own.
+        if ((error.status ?? 0) < 500) await device.set(sentKey(id), sent);
         continue;
       }
     }

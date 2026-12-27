@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>localkeep: encrypted backup and sync for local-first web apps</title>
-<meta name="description" content="Back up a web app's IndexedDB or localStorage to the user's own GitHub, GitLab, Codeberg, S3 or WebDAV, encrypted in the browser and merged between devices.">
+<meta name="description" content="Back up a web app's IndexedDB or localStorage to the user's own GitHub, GitLab, Codeberg, S3, WebDAV or a synced folder, encrypted in the browser and merged between devices.">
 <link rel="canonical" href="https://localkeep.maxgfr.fr/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="localkeep">
 <meta property="og:title" content="localkeep: encrypted backup and sync for local-first web apps">
-<meta property="og:description" content="Back up a web app's IndexedDB or localStorage to the user's own GitHub, GitLab, Codeberg, S3 or WebDAV, encrypted in the browser and merged between devices.">
+<meta property="og:description" content="Back up a web app's IndexedDB or localStorage to the user's own GitHub, GitLab, Codeberg, S3, WebDAV or a synced folder, encrypted in the browser and merged between devices.">
 <meta property="og:url" content="https://localkeep.maxgfr.fr/">
 <meta property="og:image" content="https://localkeep.maxgfr.fr/og.png">
 <meta property="og:image:width" content="1200">
@@ -17,7 +17,7 @@
 <meta property="og:image:alt" content="localkeep. Your users' data lives in one browser. Keep a copy they own.">
 <meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"localkeep","url":"https://localkeep.maxgfr.fr/","description":"Back up a web app's IndexedDB or localStorage to the user's own GitHub, GitLab, Codeberg, S3 or WebDAV, encrypted in the browser and merged between devices.","image":"https://localkeep.maxgfr.fr/og.png","version":"%VERSION%","codeRepository":"https://github.com/maxgfr/localkeep","programmingLanguage":"TypeScript","runtimePlatform":"Web browser","license":"https://opensource.org/licenses/MIT","inLanguage":"en","isAccessibleForFree":true,"sameAs":["https://github.com/maxgfr/localkeep","https://www.npmjs.com/package/localkeep"],"author":{"@type":"Person","name":"maxgfr","url":"https://github.com/maxgfr"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"localkeep","url":"https://localkeep.maxgfr.fr/","description":"Back up a web app's IndexedDB or localStorage to the user's own GitHub, GitLab, Codeberg, S3, WebDAV or a synced folder, encrypted in the browser and merged between devices.","image":"https://localkeep.maxgfr.fr/og.png","version":"%VERSION%","codeRepository":"https://github.com/maxgfr/localkeep","programmingLanguage":"TypeScript","runtimePlatform":"Web browser","license":"https://opensource.org/licenses/MIT","inLanguage":"en","isAccessibleForFree":true,"sameAs":["https://github.com/maxgfr/localkeep","https://www.npmjs.com/package/localkeep"],"author":{"@type":"Person","name":"maxgfr","url":"https://github.com/maxgfr"}}</script>
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
@@ -51,7 +51,8 @@
       browser, and it is gone.</p>
     <p>localkeep is a small library that backs those records up to <strong>the user’s own</strong> storage, encrypted
       before they leave the page, and merges them between devices: a private repository on GitHub, GitLab, Codeberg or your
-      own Forgejo, an S3 bucket, a WebDAV folder. It exports to a file too. No account, no server of ours, off until the user turns it on.</p>
+      own Forgejo, an S3 bucket, a WebDAV folder, or a folder that
+      Google Drive, iCloud, Dropbox or OneDrive already syncs. It exports to a file too. No account, no server of ours, off until the user turns it on.</p>
   </div>
 </section>
 
@@ -166,7 +167,7 @@ keep.changed();</code></pre>
         <li><strong>Against a mass deletion.</strong> A sync that would remove a lot, or a device that is suddenly empty,
           asks first.</li>
         <li><strong>Against overwriting.</strong> A storage that ignores conditional writes is refused at setup, and so
-          is a public repository. WebDAV servers can still let two devices write in the same instant: the next sync joins
+          is a public repository. WebDAV servers and synced folders can still let two devices write at once: the next sync joins
           both.</li>
       </ul>
     </div>

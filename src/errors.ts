@@ -10,6 +10,10 @@ export type KeepErrorCode =
   | "auth"
   /** The credentials work, but not for this file. */
   | "forbidden"
+  /** The browser no longer lets this page in the folder of this device: a sync asked for by a button asks the user. */
+  | "permission"
+  /** This browser gives pages no folder of the device. */
+  | "no-folders"
   /** The repository, bucket or folder does not exist, or the credentials do not see it. */
   | "not-found"
   /** The GitHub repository is public. */

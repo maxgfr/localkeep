@@ -49,7 +49,9 @@ bun run release:files
   Gitea and Forgejo; `src/webdav.ts`; `src/net.ts` - one request, what its refusals mean, and the check of conditional
   writes. Writes always conditional, nothing deleted, no redirect followed. GitLab compares the version, then commits:
   the empty file `<app>.parts/turn-<blob>`, taken by the commit that replaces that blob, is what makes only one win.
-  WebDAV has no such thing: two devices in the same instant may both be told that they wrote, and the engine joins them.
+  `src/disk.ts` - a folder of the device: never through the courier, and its handle, which nothing can seal, is stored by
+  `src/device.ts` under an id that the target holds. An empty file is none there: a writing that stopped leaves one.
+  WebDAV and folders have no such thing: two devices in the same instant may both be told that they wrote, and the engine joins them.
   `src/target.ts` - settings, setup code. A new storage is a new `kind`, never a new field that changes
   what a known one means: an older version ignores the field, and would send the credentials to the wrong place. Of a kind it
   does not know, it says so (`kind`), and leaves the settings and the data as they are

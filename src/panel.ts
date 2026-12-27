@@ -1,7 +1,7 @@
 import { KeepError, type KeepErrorCode } from "./errors.js";
 import { type Messages, registerMessages, translator } from "./messages.js";
 import { STYLE } from "./panel-style.js";
-import { isSafeUrl, wrongFields } from "./target.js";
+import { isSafeUrl, NOWHERE, readSetupCode, wrongFields } from "./target.js";
 import type {
   ImportResult,
   Keep,
@@ -13,8 +13,11 @@ import type {
 
 export { type Messages, registerMessages } from "./messages.js";
 
-const KINDS: readonly TargetKind[] = ["github", "gitlab", "gitea", "s3", "webdav"];
-type Field =
+const KINDS: readonly TargetKind[] = ["github", "gitlab", "gitea", "s3", "webdav", "disk"];
+/** Chromium's, on a computer and on Android. */
+type Picker = (how: { id: string; mode: "readwrite" }) => Promise<FileSystemDirectoryHandle>;
+const picker = () => (globalThis as { showDirectoryPicker?: Picker }).showDirectoryPicker;
+type Typed =
   | "repo"
   | "token"
   | "endpoint"
@@ -27,12 +30,15 @@ type Field =
   | "password"
   | "folder"
   | "key";
-const FIELDS: Record<TargetKind, readonly Field[]> = {
+/** `id` and `name` are those of a folder of this device, never typed. */
+type Field = Typed | "id" | "name";
+const FIELDS: Record<TargetKind, readonly Typed[]> = {
   github: ["repo", "token"],
   gitlab: ["url", "repo", "token"],
   gitea: ["url", "repo", "token"],
   s3: ["endpoint", "region", "bucket", "accessKeyId", "secretAccessKey"],
   webdav: ["url", "username", "password"],
+  disk: [],
 };
 const SECRET: readonly Field[] = ["token", "secretAccessKey", "password", "key"];
 const HINTS: Partial<Record<Field | `${TargetKind}.${Field}`, keyof Messages>> = {
@@ -65,6 +71,14 @@ const EXAMPLES: Partial<Record<Field | `${TargetKind}.${Field}`, string>> = {
   region: "eu-west-3",
   "webdav.url": "https://cloud.example.com/remote.php/dav/files/me",
   folder: "localkeep",
+};
+
+const siteOf = (url: unknown): string => {
+  try {
+    return new URL(String(url)).origin;
+  } catch {
+    return "";
+  }
 };
 
 type Child = Node | string | false | undefined;
@@ -115,6 +129,11 @@ export class LocalkeepPanel extends Base {
 
   #kind: TargetKind = "github";
   #values: Partial<Record<Field, string>> = {};
+  /** What was typed for the other kinds: a token never goes to another site than its own. */
+  #others: Partial<Record<TargetKind, Partial<Record<Field, string>>>> = {};
+  /** The site in use, and what opens it. */
+  #lent: { site: string; secrets: string[] } | undefined;
+  #handle: FileSystemDirectoryHandle | undefined;
   #wrong: readonly string[] = [];
   #code = "";
   #passphrase = { export: "", import: "" };
@@ -250,10 +269,16 @@ export class LocalkeepPanel extends Base {
     this.#root?.querySelector<HTMLElement>(`#${id}`)?.focus();
   }
 
+  #clear() {
+    this.#values = {};
+    this.#others = {};
+    this.#lent = undefined;
+    this.#handle = undefined;
+  }
   /** No secret outlives the settings it belongs to, and nothing said about a storage is taken for another's. */
   #wipe() {
     this.#wiped++;
-    this.#values = {};
+    this.#clear();
     this.#code = "";
     this.#passphrase = { export: "", import: "" };
     this.#wrong = [];
@@ -278,7 +303,7 @@ export class LocalkeepPanel extends Base {
         if (result.error.code === "stopped") throw new KeepError("stopped");
         return undefined;
       }
-      this.#values = {};
+      this.#clear();
       this.#code = "";
       this.#wrong = [];
       this.#open.clear();
@@ -288,11 +313,28 @@ export class LocalkeepPanel extends Base {
 
   #submit = (event: Event) => {
     event.preventDefault();
-    const given: Record<string, string> = { kind: this.#kind };
-    for (const name of [...FIELDS[this.#kind], "folder" as const])
+    const kind = this.#kind;
+    const disk = kind === "disk";
+    const handle = disk ? this.#handle : undefined;
+    const given: Record<string, unknown> = { kind, ...(handle ? { handle } : {}) };
+    for (const name of [
+      ...FIELDS[kind],
+      ...(disk ? (["id", "name"] as const) : []),
+      "folder" as const,
+    ])
       given[name] = this.#values[name] ?? "";
+    if (this.#lent && "url" in given && siteOf(given.url) !== this.#lent.site)
+      for (const name of ["token", "password"] as const)
+        if (this.#lent.secrets.includes(String(given[name]))) {
+          // Typed for the site before: shown as missing.
+          given[name] = "";
+          this.#values[name] = "";
+        }
     const key = this.#values.key?.trim();
-    this.#wrong = wrongFields(given);
+    // One that was chosen, here or before.
+    this.#wrong = wrongFields(handle ? { ...given, id: "new", name: "new" } : given).map((name) =>
+      name === "id" || name === "name" ? "place" : name,
+    );
     if (this.#wrong.length > 0) {
       this.#draw();
       this.#focus(this.#wrong[0] as string);
@@ -348,7 +390,16 @@ export class LocalkeepPanel extends Base {
     show("actions", [state.target, state.auto, state.syncing], () => this.#actions(state));
     show(
       "form",
-      [this.#wiped, state.ready, editing, !!state.target, this.#kind, this.#wrong, [...this.#open]],
+      [
+        this.#wiped,
+        state.ready,
+        editing,
+        !!state.target,
+        this.#kind,
+        this.#handle?.name,
+        this.#wrong,
+        [...this.#open],
+      ],
       () => (state.ready && editing ? this.#form(state) : undefined),
     );
     show("skipped", state.skipped, () => this.#skipped(state));
@@ -570,8 +621,11 @@ export class LocalkeepPanel extends Base {
     const { kind, ...values } = target;
     // One of a later version cannot be shown here.
     if (FIELDS[kind]) {
+      this.#clear();
       this.#kind = kind;
       this.#values = { ...values, key: key ?? "" };
+      const { url, token = "", password = "" } = this.#values;
+      if (url) this.#lent = { site: siteOf(url), secrets: [token, password].filter(Boolean) };
     }
     this.#wrong = [];
     this.#toggle("edit", true);
@@ -581,7 +635,7 @@ export class LocalkeepPanel extends Base {
   #form({ target }: KeepState): HTMLElement {
     const t = this.#t.bind(this);
     const shown = this.#open.has("shown");
-    const input = (name: Field) => {
+    const input = (name: Typed) => {
       const wrong = this.#wrong.includes(name);
       const of = `${this.#kind}.${name}` as const;
       const hint = HINTS[of] ?? HINTS[name];
@@ -644,7 +698,7 @@ export class LocalkeepPanel extends Base {
               novalidate: true,
               submit: (event) => {
                 event.preventDefault();
-                this.#connectWith((keep) => keep.useSetupCode(this.#code));
+                if (!this.#isOfDisk()) this.#connectWith((keep) => keep.useSetupCode(this.#code));
               },
             },
             h(
@@ -680,29 +734,32 @@ export class LocalkeepPanel extends Base {
           h(
             "div",
             { class: "kinds" },
-            ...KINDS.map((kind) =>
-              h(
-                "label",
-                { class: "pick" },
-                h("input", {
-                  type: "radio",
-                  name: "kind",
-                  id: `kind-${kind}`,
-                  value: kind,
-                  checked: kind === this.#kind,
-                  change: () => {
-                    this.#pick(kind);
-                    this.#wrong = [];
-                    this.#failure = undefined;
-                    this.#draw();
-                  },
-                }),
-                t(kind),
-              ),
+            // Where the browser has no folder to offer, one already in use still shows.
+            ...KINDS.filter((kind) => kind !== "disk" || picker() || kind === this.#kind).map(
+              (kind) =>
+                h(
+                  "label",
+                  { class: "pick" },
+                  h("input", {
+                    type: "radio",
+                    name: "kind",
+                    id: `kind-${kind}`,
+                    value: kind,
+                    checked: kind === this.#kind,
+                    change: () => {
+                      this.#pick(kind);
+                      this.#wrong = [];
+                      this.#failure = undefined;
+                      this.#draw();
+                    },
+                  }),
+                  t(kind),
+                ),
             ),
           ),
         ),
         ...FIELDS[this.#kind].map(input),
+        this.#kind === "disk" && this.#place(),
         TOKEN_PAGES[this.#kind] &&
           h(
             "a",
@@ -737,7 +794,7 @@ export class LocalkeepPanel extends Base {
           this.#send(t("save"), "save"),
           !!target &&
             this.#button(t("cancel"), "cancel", () => {
-              this.#values = {};
+              this.#clear();
               this.#toggle("edit", false);
               this.#focus("change");
             }),
@@ -745,11 +802,64 @@ export class LocalkeepPanel extends Base {
       ),
     );
   }
+  /** The code of a folder says neither where it is here nor how to get in: the form asks for it, with its key. */
+  #isOfDisk(): boolean {
+    try {
+      const { target, key } = readSetupCode(this.#code);
+      if (target.kind !== "disk") return false;
+      if (!picker()) throw new KeepError("no-folders");
+      this.#kind = "disk";
+      this.#values = { folder: target.folder, key };
+      this.#handle = undefined;
+      this.#code = "";
+      this.#wrong = [];
+      this.#failure = undefined;
+      this.#open.delete("have");
+      this.#said = ["diskSame", { name: target.name }];
+    } catch (error) {
+      if (!(error instanceof KeepError) || error.code !== "no-folders") return false;
+      this.#said = undefined;
+      this.#failure = error;
+    }
+    this.#draw();
+    this.#focus("place");
+    return true;
+  }
+  #place(): HTMLElement {
+    const t = this.#t.bind(this);
+    const { name, id } = this.#values;
+    const chosen = this.#handle?.name ?? (id && id !== NOWHERE ? name : undefined);
+    const wrong = this.#wrong.includes("place");
+    return h(
+      "div",
+      { class: "field" },
+      h(
+        "div",
+        { class: "row" },
+        this.#button(t("diskChoose"), "place", () => void this.#choose(), {
+          "aria-describedby": wrong ? "place-now place-hint place-wrong" : "place-now place-hint",
+        }),
+        h("span", { id: "place-now" }, chosen ?? t("diskNone")),
+      ),
+      h("p", { class: "hint", id: "place-hint" }, t("diskHint")),
+      wrong && h("p", { class: "wrong", id: "place-wrong" }, t("invalid.place")),
+    );
+  }
+  async #choose() {
+    const wiped = this.#wiped;
+    // Rejects when the user closes the browser's window without choosing: nothing changes then.
+    const handle = await picker()?.({ id: "localkeep", mode: "readwrite" }).catch(() => undefined);
+    if (!handle || wiped !== this.#wiped) return;
+    this.#handle = handle;
+    this.#wrong = [];
+    this.#draw();
+    this.#focus("place");
+  }
   #pick(kind: TargetKind): void {
+    const { key = "", folder = "", ...own } = this.#values;
+    this.#others[this.#kind] = own;
     this.#kind = kind;
-    const { url } = this.#values;
-    // The one of another kind means nothing for this one; an address the user typed stays.
-    if (!url || Object.values(SITES).includes(url)) this.#values.url = SITES[kind] ?? "";
+    this.#values = { url: SITES[kind] ?? "", ...this.#others[kind], key, folder };
   }
   /** On the site typed, once it is one. */
   #tokenPage(): string {

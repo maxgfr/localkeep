@@ -13,6 +13,7 @@ export const en = {
   gitea: "Codeberg, Gitea",
   s3: "S3",
   webdav: "WebDAV",
+  disk: "Local folder",
   repo: "Private repository",
   repoHint: "owner/name. A public repository is refused, even though the file is encrypted.",
   token: "Access token",
@@ -35,6 +36,11 @@ export const en = {
     "Make a password for this app only in the settings of the server, rather than the one of your account.",
   webdavCors:
     "The server must let {site} in and show it the ETag header (CORS). Most servers do not until they are told to.",
+  diskChoose: "Choose the folder",
+  diskNone: "None yet",
+  diskHint:
+    "On this device, or one that Google Drive, iCloud, Dropbox, OneDrive or a network drive brings to your other devices. The browser asks you to allow this site in.",
+  diskSame: "Now choose the folder that holds the backup, “{name}” on the other device.",
   endpoint: "Endpoint",
   endpointHint: "AWS, Cloudflare R2, Backblaze B2, Scaleway, MinIO or any storage that speaks S3.",
   region: "Region",
@@ -137,6 +143,7 @@ export const en = {
   disconnected: "Disconnected",
   confirm: "Confirm",
   "invalid.repo": "Write the repository as owner/name.",
+  "invalid.place": "Choose a folder first.",
   "invalid.folder": "Write a folder name, such as localkeep.",
   "invalid.endpoint": "Write an address that starts with https://.",
   "invalid.key": "This is not an encryption key: it has 43 characters.",
@@ -149,11 +156,15 @@ export const en = {
   "error.auth": "The credentials were refused. The token or access key may have expired.",
   "error.forbidden":
     "These credentials do not allow reading and writing this file. Check their permissions.",
+  "error.permission":
+    "The browser no longer lets this site into the folder. Press “Sync now” and allow it, on every visit if it offers to.",
+  "error.no-folders":
+    "This backup is in a folder, which this browser does not let sites open. Use Chrome or Edge, or another storage.",
   "error.not-found":
     "Not found. Check the repository, bucket or folder, and that these credentials can see it.",
   "error.public": "This repository is public. Make it private or choose another one.",
   "error.no-version":
-    "The storage does not say which version of the file it sent, so it will not be written over. Expose the ETag header in its CORS settings.",
+    "The storage does not say which version of the file it sent, so it will not be written over. Its CORS settings must expose the ETag header, or the X-Gitlab ones for a GitLab of your own.",
   "error.unsafe":
     "This storage writes over a file without checking its version: a device could erase another one's changes. Use a storage that supports conditional writes (If-Match).",
   "error.conflict": "Other devices were syncing at the same time. Try again.",
@@ -200,6 +211,7 @@ const fr: Messages = {
   gitea: "Codeberg, Gitea",
   s3: "S3",
   webdav: "WebDAV",
+  disk: "Dossier local",
   repo: "Dépôt privé",
   repoHint: "propriétaire/nom. Un dépôt public est refusé, même si le fichier est chiffré.",
   token: "Jeton d’accès",
@@ -222,6 +234,11 @@ const fr: Messages = {
     "Créez un mot de passe réservé à cette app dans les réglages du serveur, plutôt que celui de votre compte.",
   webdavCors:
     "Le serveur doit accepter {site} et lui montrer l’en-tête ETag (CORS). La plupart ne le font pas sans réglage.",
+  diskChoose: "Choisir le dossier",
+  diskNone: "Aucun pour l’instant",
+  diskHint:
+    "Sur cet appareil, ou un dossier que Google Drive, iCloud, Dropbox, OneDrive ou un disque réseau apporte à vos autres appareils. Le navigateur vous demande d’autoriser ce site.",
+  diskSame: "Choisissez maintenant le dossier de la sauvegarde, « {name} » sur l’autre appareil.",
   endpoint: "Point d’accès (endpoint)",
   endpointHint: "AWS, Cloudflare R2, Backblaze B2, Scaleway, MinIO ou tout stockage compatible S3.",
   region: "Région",
@@ -329,6 +346,7 @@ const fr: Messages = {
   disconnected: "Déconnecté",
   confirm: "Confirmer",
   "invalid.repo": "Écrivez le dépôt sous la forme propriétaire/nom.",
+  "invalid.place": "Choisissez d’abord un dossier.",
   "invalid.folder": "Écrivez un nom de dossier, par exemple localkeep.",
   "invalid.endpoint": "Écrivez une adresse qui commence par https://.",
   "invalid.key": "Ce n’est pas une clé de chiffrement : elle a 43 caractères.",
@@ -341,11 +359,15 @@ const fr: Messages = {
   "error.auth": "Les identifiants ont été refusés. Le jeton ou la clé d’accès a peut-être expiré.",
   "error.forbidden":
     "Ces identifiants ne permettent pas de lire et d’écrire ce fichier. Vérifiez leurs permissions.",
+  "error.permission":
+    "Le navigateur ne laisse plus ce site entrer dans le dossier. Appuyez sur « Synchroniser maintenant » et autorisez-le, à chaque visite s’il le propose.",
+  "error.no-folders":
+    "Cette sauvegarde est dans un dossier, que ce navigateur ne laisse pas les sites ouvrir. Utilisez Chrome ou Edge, ou un autre stockage.",
   "error.not-found":
     "Introuvable. Vérifiez le dépôt, le bucket ou le dossier, et que ces identifiants y ont accès.",
   "error.public": "Ce dépôt est public. Rendez-le privé ou choisissez-en un autre.",
   "error.no-version":
-    "Le stockage ne dit pas quelle version du fichier il a envoyée : il ne sera donc pas écrasé. Exposez l’en-tête ETag dans ses réglages CORS.",
+    "Le stockage ne dit pas quelle version du fichier il a envoyée : il ne sera donc pas écrasé. Ses réglages CORS doivent exposer l’en-tête ETag, ou ceux en X-Gitlab pour votre propre GitLab.",
   "error.unsafe":
     "Ce stockage écrase un fichier sans vérifier sa version : un appareil pourrait effacer les modifications d’un autre. Prenez un stockage qui gère les écritures conditionnelles (If-Match).",
   "error.conflict": "D’autres appareils synchronisaient en même temps. Réessayez.",

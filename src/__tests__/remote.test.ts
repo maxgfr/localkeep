@@ -12,6 +12,7 @@ import {
   writeSetupCode,
   wrongFields,
 } from "../target.js";
+import type { Target } from "../types.js";
 import { KEY } from "./devices.js";
 import {
   type FakeStorage,
@@ -20,6 +21,7 @@ import {
   fakeGitlab,
   fakeS3,
   fakeWebdav,
+  gitName,
   STORAGES,
 } from "./fakes.js";
 
@@ -189,6 +191,26 @@ describe("storages", () => {
     expect([...s.files.keys()].filter((path) => path.includes("turn-"))).toHaveLength(1);
   });
 
+  it("GitLab: a turn that another device takes is not given out again", async () => {
+    const s = fakeGitlab();
+    const [b, c] = [remoteOf(s), remoteOf(s)];
+    await b.write(bytes, undefined);
+    const version = (await c.read())?.version;
+    let refusals = 1;
+    s.before = async (method, path) => {
+      if (method === "PUT" && refusals-- > 0) return json({ message: "try again" }, 400);
+      // The other device writes while this one looks for the reason.
+      if (method === "GET" && path.includes("turn-")) {
+        delete s.before;
+        await b.write(other, version);
+      }
+      return undefined;
+    };
+    await expect(c.write(bytes, version)).rejects.toMatchObject({ code: "conflict" });
+    expect((await b.read())?.bytes).toEqual(other);
+    expect([...s.files.keys()].filter((path) => path.includes("turn-"))).toHaveLength(1);
+  });
+
   it("GitLab: another app's commit is waited for, a file put back by hand is taken as it is", async () => {
     const s = fakeGitlab();
     const remote = remoteOf(s);
@@ -246,6 +268,32 @@ describe("storages", () => {
     await expect(remote.write(bytes, now)).rejects.toMatchObject({ code: "server" });
   });
 
+  it("Codeberg: a failure of the server does not say that nothing was written", async () => {
+    const s = fakeGitea();
+    const remote = remoteOf(s);
+    await remote.write(bytes, undefined);
+    /** Written, and answered by an error; `then` comes before anyone looks. */
+    const failing = (then: () => Promise<unknown>) => {
+      s.before = async (method) => {
+        if (method !== "PUT") return undefined;
+        delete s.before;
+        s.files.set("localkeep/tick.lk", { bytes: other, version: gitName(other) });
+        await then();
+        return json({}, 500);
+      };
+    };
+    failing(async () => {});
+    await remote.write(other, (await remote.read())?.version);
+    expect((await remote.read())?.bytes).toEqual(other);
+    // Replaced since: perhaps written, perhaps not.
+    const version = (await remote.read())?.version;
+    failing(() => remoteOf(s).write(new Uint8Array([5]), gitName(other)));
+    await expect(remote.write(bytes, version)).rejects.toMatchObject({
+      code: "conflict",
+      status: 500,
+    });
+  });
+
   it("Codeberg: a token without the right is told at once", async () => {
     const s = fakeGitea();
     s.before = (method) =>
@@ -292,9 +340,28 @@ describe("storages", () => {
     ).rejects.toMatchObject({ code: "not-found" });
   });
 
-  it("WebDAV: the check passes where only the size tells two versions apart, as on Nextcloud", async () => {
-    const s = fakeWebdav({ bySize: true });
-    await remoteOf(s).check();
+  it("WebDAV: what is only accepted is not written", async () => {
+    const s = fakeWebdav();
+    const remote = remoteOf(s);
+    await remote.write(bytes, undefined);
+    const version = (await remote.read())?.version;
+    s.before = (method) => (method === "PUT" ? new Response("", { status: 202 }) : undefined);
+    for (const run of [() => remote.write(other, version), () => remote.writePart("a", other)])
+      await expect(run()).rejects.toMatchObject({ code: "server", status: 202 });
+  });
+
+  it("S3: a version made of the size alone is refused", async () => {
+    const s = fakeS3({ version: (bytes) => `${bytes.length}` });
+    await expect(remoteOf(s).check()).rejects.toMatchObject({ code: "unsafe" });
+  });
+
+  it("WebDAV: the check passes where a second has one version, as on Nextcloud", async () => {
+    let now = 0;
+    const s = fakeWebdav({ second: () => Math.floor(now / 1_000) });
+    const passing = async (ms: number) => {
+      now += ms;
+    };
+    await openRemote(parseTarget(s.target), "tick", { fetch: s.fetch, rest: passing }).check();
     expect(s.files.size).toBe(0);
   });
 
@@ -417,9 +484,24 @@ describe("targets", () => {
     ).toEqual(["url", "repo"]);
     const webdav = { kind: "webdav", url: "https://x.example/dav", username: "a:b", password: "" };
     expect(wrongFields(webdav)).toEqual(["username", "password"]);
-    expect(targetId(parseTarget({ ...webdav, username: "a", password: "p" }))).toBe(
-      "webdav:a@https://x.example/dav/localkeep",
-    );
+    // As it was typed: a space may be part of a password.
+    const spaced = parseTarget({ ...webdav, username: "a", password: " p " });
+    expect(spaced).toMatchObject({ password: " p " });
+    expect(readSetupCode(writeSetupCode(spaced, `${"A".repeat(42)}A`)).target).toEqual(spaced);
+    // Two places are never taken for one.
+    const at = (url: string, folder: string) =>
+      parseTarget({ ...webdav, username: "a", password: "p", url, folder });
+    const pairs: [Target, Target][] = [
+      [at("https://x.example/dav/A%20B", "c"), at("https://x.example/dav", "A%20B/c")],
+      [
+        parseTarget({ ...gitlab, repo: "a/b/c", folder: "d" }),
+        parseTarget({ ...gitlab, repo: "a/b", folder: "c/d" }),
+      ],
+    ];
+    for (const [one, two] of pairs) {
+      expect(targetId(one)).not.toBe(targetId(two));
+      expect(nameOf(one)).not.toBe(nameOf(two));
+    }
   });
 
   it("a target has one form: read again, from a setup code too, it is the same", () => {

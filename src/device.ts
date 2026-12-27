@@ -1,5 +1,5 @@
 import type { Sealed, Vault } from "./at-rest.js";
-import { fromUtf8, utf8 } from "./bytes.js";
+import { fromUtf8, hex, utf8 } from "./bytes.js";
 import type { Source, Tree } from "./codec.js";
 import { KeepError } from "./errors.js";
 import type { Question, SafetyCopy, Skipped, Target } from "./types.js";
@@ -143,11 +143,20 @@ export interface Device {
   copies(): Promise<SafetyCopy[]>;
   copy(id: string): Promise<Map<string, unknown> | undefined>;
   addCopy(about: SafetyCopy, records: Map<string, unknown>): Promise<void>;
+  /** The folder chosen under this id: only the browser can store what gives access to it, so it is never sealed. */
+  folder(id: string): Promise<FileSystemDirectoryHandle | undefined>;
+  /** The id of this folder, a new one when it was never chosen here. */
+  folderId(handle: FileSystemDirectoryHandle): Promise<string>;
   /** Forgets everything. */
   erase(): Promise<void>;
   close(): void;
 }
 
+interface Folder {
+  id: string;
+  handle: FileSystemDirectoryHandle;
+}
+const FOLDERS = "folders";
 /** There only when the database was made with a key at rest: tells whether another one is this one. */
 const MARK = "at-rest";
 const OTHER = "this database was made with another `atRest`, or without: `forget()` starts again";
@@ -287,6 +296,9 @@ export function openDevice(app: string, factory: IDBFactory, atRest?: CryptoKey)
     return Promise.all(rows.map(([place, value]) => unsealed<T>(place, value)));
   };
 
+  const folders = async () =>
+    ((await run("readonly", ({ kv }) => wait(kv.get(FOLDERS)))) ?? []) as Folder[];
+
   const storedKey = () => get<CryptoKey>("device-key");
   /** Never leaves the browser's storage: the settings cannot be read from a copy of this database. */
   async function deviceKey(): Promise<CryptoKey> {
@@ -369,6 +381,16 @@ export function openDevice(app: string, factory: IDBFactory, atRest?: CryptoKey)
       const known = new Set(list.map((c) => c.id));
       for (const id of await run("readonly", (s) => wait(s.copies.getAllKeys())))
         if (!known.has(id as string)) await drop(id as string);
+    },
+    folder: async (id) => (await folders()).find((f) => f.id === id)?.handle,
+    async folderId(handle) {
+      for (const one of await folders()) if (await handle.isSameEntry(one.handle)) return one.id;
+      const id = hex(crypto.getRandomValues(new Uint8Array(8)));
+      await run("readwrite", async ({ kv }) => {
+        const now = ((await wait(kv.get(FOLDERS))) ?? []) as Folder[];
+        await wait(kv.put([...now, { id, handle }], FOLDERS));
+      });
+      return id;
     },
     async erase() {
       // Whatever key it was made with.

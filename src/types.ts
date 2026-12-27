@@ -122,11 +122,24 @@ export interface WebdavTarget {
   password: string;
   folder: string;
 }
-export type Target = GithubTarget | GitlabTarget | GiteaTarget | S3Target | WebdavTarget;
+/** A folder of this device, which the user chose: desktop Chrome, Edge and other Chromium browsers. */
+export interface DiskTarget {
+  kind: "disk";
+  /** Which of the folders chosen in this browser: the browser alone knows where it is. */
+  id: string;
+  /** What the folder is called. */
+  name: string;
+  folder: string;
+}
+export type Target =
+  GithubTarget | GitlabTarget | GiteaTarget | S3Target | WebdavTarget | DiskTarget;
 export type TargetKind = Target["kind"];
 type Loose<T> = T extends Target ? Omit<T, "folder"> & { folder?: string } : never;
 /** A target as an app or a form gives it. */
-export type TargetInput = Loose<Target>;
+export type TargetInput =
+  | Loose<Target>
+  /** As `showDirectoryPicker({ mode: "readwrite" })` gives it. */
+  | { kind: "disk"; handle: FileSystemDirectoryHandle; folder?: string };
 
 /** A sync that would remove a lot, or whose device is suddenly empty, waits for the user. */
 export interface Question {
@@ -292,9 +305,13 @@ export interface Keep {
   readTarget(): Promise<Target | undefined>;
   /** The encryption key of the files, undefined when sync is off. */
   readKey(): Promise<string | undefined>;
-  /** One text that sets up any other app or device. It holds the credentials and the key. */
+  /**
+   * One text that sets up any other app or device. It holds the credentials and the key; of a folder of this device, the
+   * key alone.
+   */
   setupCode(): Promise<string>;
-  useSetupCode(code: string): Promise<SyncResult>;
+  /** With the code of a folder (`disk`), `handle` is that folder here; without it, refused as `invalid`, `handle`. */
+  useSetupCode(code: string, handle?: FileSystemDirectoryHandle): Promise<SyncResult>;
   exportFile(options?: { passphrase?: string }): Promise<Blob>;
   /** `merge` adds what is missing here; `replace` makes this device's data the file's. */
   importFile(

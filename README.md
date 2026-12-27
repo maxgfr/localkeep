@@ -4,7 +4,8 @@
 
 Backup and sync for web apps that keep everything in the browser. The user's IndexedDB or localStorage data goes,
 encrypted on the device, to a storage **they** own: a private repository on GitHub, GitLab, Codeberg, Gitea or Forgejo,
-any S3-compatible bucket, a WebDAV folder (Nextcloud, a NAS), or a file. Off by default, no server of ours.
+any S3-compatible bucket, a WebDAV folder (Nextcloud, a NAS), a folder of the device (which Google Drive, iCloud, Dropbox
+or OneDrive may sync), or a file. Off by default, no server of ours.
 
 - Devices merge record by record from the version both started from: no `updatedAt`, no tombstones needed.
 - Nothing is lost in silence: a version that loses a conflict is set aside, what a sync replaces is kept as a safety
@@ -173,7 +174,8 @@ and safety copies work all the same.
 The panel's colours follow the system, or `theme`, and take the app's with `--lk-accent`, `--lk-on-accent`, `--lk-bg`,
 `--lk-fg`, `--lk-muted`, `--lk-line`, `--lk-danger`, `--lk-radius` and `--lk-font`.
 
-Keys typed in the panel stay in it, but for Escape and Tab: the shortcuts of the app do not see them.
+Keys typed in the panel stay in it, but for Escape and Tab: the shortcuts of the app do not see them, unless they listen in
+the capture phase. Those have to leave alone an event whose `composedPath()` holds the panel.
 
 ## Content Security Policy
 
@@ -225,12 +227,13 @@ The encryption is WebAssembly ([pqbox](https://github.com/maxgfr/pqbox)): the pa
 | Codeberg, Forgejo, Gitea | a **private** repository, a token with _repository: read and write_, limited to it where the site offers it | 20 MB / 500 MB           |
 | S3                       | a bucket that supports conditional writes (checked at setup), its CORS settings                             | 100 MB / 5 GB            |
 | WebDAV                   | an existing folder, on a server that keeps to `If-Match` (checked at setup) and lets the site in (CORS)     | 100 MB / 5 GB            |
+| A folder of the device   | Chrome, Edge or another Chromium browser; the user chooses the folder                                       | 100 MB / 5 GB            |
 
 Every week and at each change of theirs, CI runs them against real servers: GitLab, Gitea, Forgejo, RustFS and Versity for
 S3, Nextcloud and Apache for WebDAV.
 
-At setup, conditional writes are tried on a small `probe-…` file in the app's own folder, deleted at once: a storage that
-ignores them is refused before anything of the app is there. What is over a limit stays on the device and is listed by
+At setup, S3, WebDAV and folders are tried on a small `probe-…` file in the app's own folder, deleted at once: a storage that
+ignores the version it is told to replace is refused before anything of the app is there. What is over a limit stays on the device and is listed by
 name in the panel.
 
 **The site must be let in (CORS).** GitHub, GitLab (your own too) and Codeberg do it already. The others are told to:
@@ -254,9 +257,18 @@ name in the panel.
 ]
 ```
 
-**WebDAV servers compare the version, then write**, and some tell versions apart by the second only: of two devices that
+**A folder of the device** is the user's to choose, in the panel or with
+`configure({ kind: "disk", handle: await showDirectoryPicker({ mode: "readwrite" }) })`. No token and no CORS: a program
+that already syncs the folder (Google Drive, iCloud, Dropbox, OneDrive, Syncthing) brings it to the other devices. The
+browser asks the user again from one visit to the next, unless they allowed the site on every visit or installed the app:
+automatic syncs then wait (`permission`) for a press on "Sync now". The setup code holds the key alone, and the folder is
+chosen on each device. The name of the folder, and what gives access to it, are in clear in localkeep's database, with
+`atRest` too: only the browser can store them.
+
+**WebDAV servers compare the version, then write**, and Nextcloud gives one version to all that is written in one second: of two devices that
 sync in the same instant, one may write over the other. The next sync sees it, since the file does not go on from the one
-it wrote, and joins both. Nothing is lost, but what was deleted in that instant may come back. All the others replace a
+it wrote, and joins both. Nothing is lost, but what was deleted in that instant may come back. It is the same with a
+folder, when two devices write before the program that syncs it has brought one the other's file. All the others replace a
 file only if nobody else did.
 
 ## License

@@ -279,6 +279,119 @@ for (const [name, kind, make, fields] of [
     await other.close();
   });
 
+/** A real folder of the browser's own storage, in place of the one its window would let the user choose. */
+const chooseInstead = (page: Page, name: string) =>
+  page.addInitScript((name) => {
+    const showDirectoryPicker = async () =>
+      (await navigator.storage.getDirectory()).getDirectoryHandle(name, { create: true });
+    Object.assign(globalThis, { showDirectoryPicker });
+  }, name);
+
+test("a folder of the device, chosen once, and found again with the setup code", async ({
+  context,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "only Chromium gives pages a folder of the device");
+  const at = `#key=${"5c".repeat(32)}`;
+  for (const path of ["/strict.html", `/strict.html?app=sealed${at}`]) {
+    const page = await open(context, path);
+    await chooseInstead(page, "Drive");
+    await page.reload();
+    await add(page, "one");
+    await page.evaluate(() =>
+      notes.put({ id: "big", text: "large", file: new Blob(["x".repeat(70_000)]) }),
+    );
+    await page.getByRole("radio", { name: "Local folder" }).check();
+    await page.getByRole("button", { name: "Save and sync" }).click();
+    await expect(page.getByText("Choose a folder first.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Choose the folder" })).toBeFocused();
+    await page.getByRole("button", { name: "Choose the folder" }).click();
+    await expect(page.locator("#place-now")).toHaveText("Drive");
+    await page.getByRole("button", { name: "Save and sync" }).click();
+    await connected(page);
+    await expect(page.getByText("Drive: localkeep", { exact: true })).toBeVisible();
+
+    // The browser keeps the way in from one visit to the next.
+    await page.reload();
+    await connected(page);
+    await add(page, "two");
+    await syncNow(page);
+    const code = await setupCode(page);
+
+    // Settings are changed without choosing it again.
+    await page.locator("#change").click();
+    await expect(page.locator("#place-now")).toHaveText("Drive");
+    await page.getByRole("button", { name: "Save and sync" }).click();
+    await expect(page.getByRole("status")).toContainText("Up to date");
+
+    // A device that has nothing.
+    await page.evaluate(async () => {
+      await notes.keep.forget();
+      await notes.clear();
+    });
+    await expect(page.locator("#notes li")).toHaveCount(0);
+    await useCode(page, code);
+    await expect(page.getByRole("status")).toContainText("“Drive” on the other device");
+    await expect(page.getByRole("button", { name: "Choose the folder" })).toBeFocused();
+    await expect(page.locator("#place-now")).toHaveText("None yet");
+    await page.getByRole("button", { name: "Choose the folder" }).click();
+    await page.getByRole("button", { name: "Save and sync" }).click();
+    await connected(page);
+    await expect(page.locator("#notes li")).toHaveCount(3);
+    await expect(page.locator("#notes")).toContainText("large (70000 bytes)");
+    // Nothing of it goes through the network, nor through the page that would call it.
+    await expect(page.locator("iframe")).toHaveCount(0);
+    expect(problems.get(page)).toEqual([]);
+  }
+});
+
+test("a browser that gives no folder says so, and what else to do", async ({
+  context,
+  browserName,
+}) => {
+  const page = await open(context);
+  await page.evaluate(() => Reflect.deleteProperty(globalThis, "showDirectoryPicker"));
+  await page.reload();
+  if (browserName !== "chromium")
+    await expect(page.getByRole("radio", { name: "Local folder" })).toHaveCount(0);
+  const target = { kind: "disk", id: "?", name: "Drive", folder: "localkeep" };
+  const code = Buffer.from(JSON.stringify({ target, key: `${"A".repeat(42)}A` }));
+  await page.evaluate(() => Object.assign(globalThis, { showDirectoryPicker: undefined }));
+  await useCode(page, `localkeep1:${code.toString("base64url")}`);
+  await expect(page.getByRole("alert")).toContainText("Use Chrome or Edge");
+});
+
+test("a token never goes to another site than its own", async ({ context }) => {
+  const storage = fakeGitlab();
+  await serve(context, storage);
+  const elsewhere: string[] = [];
+  await context.route(/codeberg\.org|gitlab\.example/, (route) => {
+    elsewhere.push(route.request().url());
+    return route.abort();
+  });
+  const page = await open(context);
+  await page.locator("#kind-gitlab").check();
+  await page.getByLabel("Private repository").fill("me/data");
+  await page.getByLabel("Access token").fill("T");
+  // Another kind has its own fields, and what was typed comes back with its kind.
+  await page.locator("#kind-gitea").check();
+  await expect(page.getByLabel("Access token")).toHaveValue("");
+  await page.locator("#kind-gitlab").check();
+  await expect(page.getByLabel("Access token")).toHaveValue("T");
+  await page.getByRole("button", { name: "Save and sync" }).click();
+  await connected(page);
+  await page.locator("#change").click();
+  await page.locator("#kind-gitea").check();
+  await page.getByRole("button", { name: "Save and sync" }).click();
+  await expect(page.locator("#token-wrong")).toBeVisible();
+  await page.locator("#kind-gitlab").check();
+  await page.getByLabel("Address").fill("https://gitlab.example");
+  await page.getByRole("button", { name: "Save and sync" }).click();
+  await expect(page.locator("#token-wrong")).toBeVisible();
+  await expect(page.getByLabel("Access token")).toHaveValue("");
+  expect(elsewhere).toEqual([]);
+});
+
 test("what is typed in the panel is no shortcut of the app", async ({ context }) => {
   const page = await open(context);
   await page.evaluate(() => {
@@ -678,7 +791,7 @@ test("the Vite plugin gives the courier page in dev and in the build", async () 
   const [pqbox, app] = ["/x/node_modules/pqbox/dist/index.js", "/x/src/app.js"];
   expect(plugin.outputOptions(vite)).toMatchObject({ format: "es" });
   expect(named(vite, "\0helper", pqbox)).toBe("assets/pqbox-[hash].js");
-  expect(named({ chunkFileNames: () => "js/[name].js" }, pqbox)).toBe("js/pqbox.js");
+  expect(named({ chunkFileNames: () => "js/[hash].js" }, pqbox)).toBe("js/pqbox-[hash].js");
   expect(named({}, pqbox, app)).toBe("[name]-[hash].js");
   expect(named(vite)).toBe("assets/[name]-[hash].js");
   for (const base of ["/", "/app/", "./"]) {
@@ -1018,7 +1131,10 @@ test("what the panel has nothing to say about takes no room", async ({ context }
 
 for (const lang of ["en", "fr"] as const)
   for (const theme of ["light", "dark"] as const)
-    test(`the panel is accessible and fits, in ${lang}, ${theme}`, async ({ context }, info) => {
+    test(`the panel is accessible and fits, in ${lang}, ${theme}`, async ({
+      context,
+      browserName,
+    }, info) => {
       const storage = fakeGithub();
       await serve(context, storage);
       const page = await open(context, `/strict.html?lang=${lang}`);
@@ -1065,7 +1181,8 @@ for (const lang of ["en", "fr"] as const)
       delete storage.before;
       await page.locator("#give-up").click();
       await expect(page.locator("#unfinished")).toHaveCount(0);
-      for (const kind of ["gitlab", "gitea", "s3", "webdav"]) {
+      const kinds = ["gitlab", "gitea", "s3", "webdav"];
+      for (const kind of browserName === "chromium" ? [...kinds, "disk"] : kinds) {
         await page.locator(`#kind-${kind}`).check();
         await page.locator("#save").click();
         await expect(page.locator(".wrong").first()).toBeVisible();

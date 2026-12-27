@@ -14,7 +14,7 @@ import {
   plain,
   type TestDevice,
 } from "./devices.js";
-import { type FakeStorage, fakeGithub, fakeS3, STORAGES } from "./fakes.js";
+import { type FakeStorage, fakeGitea, fakeGithub, fakeS3, STORAGES } from "./fakes.js";
 
 const EVERY = STORAGES.map(([, make]) => make);
 
@@ -2292,4 +2292,35 @@ describe("an app that refuses to write", () => {
     expect([x.get("n/1"), y.get("n/1")]).toEqual([2, 1]);
     keep.close();
   });
+});
+
+it("a writing that the server failed after is known when another device went on from it", async () => {
+  const s = fakeGitea();
+  const merge = (_: string, base: unknown, local: unknown, remote: unknown) =>
+    Number(local) + Number(remote) - Number(base ?? 0);
+  const [a, b] = [device(s.fetch, { merge }), device(s.fetch, { merge })];
+  set(a, { "k/1": 0 });
+  await link(a, s);
+  await link(b, s);
+  set(a, { "k/1": 1 });
+  let failed = false;
+  const keep = a.open(
+    { adapter: memoryAdapter(a.data, { merge }) },
+    {
+      fetch: async (url, init) => {
+        const answer = await s.fetch(url, init);
+        if (failed || s.about(url, init).method !== "PUT") return answer;
+        failed = true;
+        set(b, { "k/1": 10 });
+        await ok(b.keep.sync());
+        set(a, { "k/1": 2 });
+        return new Response("{}", { status: 500 });
+      },
+    },
+  );
+  await ok(keep.sync());
+  expect(a.data.get("k/1")).toBe(12);
+  await ok(b.keep.sync());
+  expect(b.data.get("k/1")).toBe(12);
+  keep.close();
 });

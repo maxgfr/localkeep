@@ -46,8 +46,9 @@ function check(input: unknown): { target?: Target; wrong: string[] } {
   if (typeof input !== "object" || input === null) return { wrong: ["target"] };
   const given = input as Record<string, unknown>;
   const wrong: string[] = [];
-  const text = (name: string, ok: (value: string) => boolean = (v) => v !== "") => {
-    const value = typeof given[name] === "string" ? (given[name] as string).trim() : "";
+  const text = (name: string, ok: (value: string) => boolean = (v) => v !== "", trim = true) => {
+    const typed = typeof given[name] === "string" ? (given[name] as string) : "";
+    const value = trim ? typed.trim() : typed;
     if (!ok(value)) wrong.push(name);
     return value;
   };
@@ -88,7 +89,8 @@ function check(input: unknown): { target?: Target; wrong: string[] } {
         url: address("url"),
         // The first colon ends it.
         username: text("username", (v) => v !== "" && !v.includes(":")),
-        password: text("password"),
+        // As it is: a space may be part of it.
+        password: text("password", undefined, false),
         ...place,
       };
       break;
@@ -102,6 +104,9 @@ function check(input: unknown): { target?: Target; wrong: string[] } {
         secretAccessKey: text("secretAccessKey"),
         ...place,
       };
+      break;
+    case "disk":
+      target = { kind: "disk", id: text("id"), name: text("name"), ...place };
       break;
     default:
       return { wrong: ["kind"] };
@@ -118,7 +123,7 @@ export const partPath = (target: Target, app: string, name: string): string =>
 /** The kind of a storage that a later version stored: kept as it is, told from the others, and never synced. */
 const later = (t: never) => (t as Target).kind;
 
-/** Names the storage without its credentials: two storages never have the same name. */
+/** Names the storage without its credentials: two storages never have the same name, but for two folders of this device. */
 export function nameOf(t: Target): string {
   const host = (url: string) => url.replace(/^https:\/\//, "");
   switch (t.kind) {
@@ -126,11 +131,13 @@ export function nameOf(t: Target): string {
       return `${t.repo}/${t.folder}`;
     case "gitlab":
     case "gitea":
-      return `${host(t.url)}/${t.repo}/${t.folder}`;
+      return `${host(t.url)}/${t.repo}: ${t.folder}`;
     case "webdav":
-      return `${t.username}@${host(t.url)}/${t.folder}`;
+      return `${t.username}@${host(t.url)}: ${t.folder}`;
     case "s3":
       return `${host(t.endpoint)}/${t.bucket}/${t.folder}`;
+    case "disk":
+      return `${t.name}: ${t.folder}`;
     default:
       return later(t);
   }
@@ -141,17 +148,21 @@ export const backupId = async (t: Target, key: string): Promise<string> =>
   `${targetId(t)}#${await keyId(key)}`;
 
 export function targetId(t: Target): string {
+  // Each part apart: they all may hold slashes, and an address holds its own escapes.
+  const named = (...parts: string[]) => JSON.stringify([t.kind, ...parts, t.folder]);
   switch (t.kind) {
     case "github":
       return `github:${t.repo.toLowerCase()}/${t.folder}`;
     case "gitlab":
     case "gitea":
-      return `${t.kind}:${t.url}/${t.repo.toLowerCase()}/${t.folder}`;
+      return named(t.url, t.repo.toLowerCase());
     case "webdav":
       // The same address is another place for another user, on some servers.
-      return `webdav:${t.username}@${t.url}/${t.folder}`;
+      return named(t.url, t.username);
     case "s3":
       return `s3:${t.endpoint}/${t.bucket}/${t.folder}`;
+    case "disk":
+      return named(t.id);
     default:
       return `${later(t)}:${JSON.stringify(t)}`;
   }
@@ -159,8 +170,13 @@ export function targetId(t: Target): string {
 
 const SETUP_PREFIX = "localkeep1:";
 
-export function writeSetupCode(target: TargetInput, key: string): string {
-  return SETUP_PREFIX + b64url(utf8(JSON.stringify({ target: parseTarget(target), key })));
+/** `id` of a folder that is still to be chosen: a code cannot say where it is on another device. */
+export const NOWHERE = "?";
+
+export function writeSetupCode(given: TargetInput, key: string): string {
+  const parsed = parseTarget(given);
+  const target = parsed.kind === "disk" ? { ...parsed, id: NOWHERE } : parsed;
+  return SETUP_PREFIX + b64url(utf8(JSON.stringify({ target, key })));
 }
 
 /** Throws `invalid` for what is not a whole setup code, `kind` for one that only a later version can read. */

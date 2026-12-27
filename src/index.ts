@@ -12,6 +12,7 @@ export type {
   Adapter,
   AsideItem,
   Changes,
+  DiskTarget,
   GiteaTarget,
   GithubTarget,
   GitlabTarget,

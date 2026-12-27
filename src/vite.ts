@@ -60,7 +60,7 @@ export function localkeepCourier(): CourierPlugin {
       const { chunkFileNames: given } = options as { chunkFileNames?: Names };
       const names = (chunk: Chunk) => {
         const name = (typeof given === "function" ? given(chunk) : given) ?? "[name]-[hash].js";
-        return isPqbox(chunk) ? name.replace("[name]", "pqbox") : name;
+        return isPqbox(chunk) ? name.replace(/[^/]*$/, "pqbox-[hash].js") : name;
       };
       return { ...options, chunkFileNames: names };
     },

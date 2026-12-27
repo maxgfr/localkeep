@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Fetch } from "../remote.js";
-import type { TargetInput } from "../types.js";
+import type { TargetInput as AnyTarget } from "../types.js";
+
+/** A storage that answers calls: not a folder of the device. */
+type TargetInput = Exclude<AnyTarget, { handle: FileSystemDirectoryHandle }>;
 
 /** Storages in memory that answer as the real ones do. `before` may answer, or fail, in their place. */
 export interface FakeStorage {
@@ -128,8 +131,14 @@ function conditional(
   return new Response("", { headers: { etag: s.files.get(path)?.version as string } });
 }
 
-/** `loose`: ignores the version it is told to replace. */
-export function fakeS3({ loose = false } = {}): FakeStorage {
+/** `loose`: ignores the version it is told to replace. `version`: how it names a version of its own. */
+export function fakeS3({
+  loose = false,
+  version,
+}: {
+  loose?: boolean;
+  version?: (bytes: Uint8Array) => string;
+} = {}): FakeStorage {
   const target: TargetInput = {
     kind: "s3",
     endpoint: "https://s3.example.com",
@@ -144,7 +153,8 @@ export function fakeS3({ loose = false } = {}): FakeStorage {
     if (!r.path.startsWith("/b/"))
       return new Response("<Code>NoSuchBucket</Code>", { status: 404 });
     const missing = new Response("<Code>NoSuchKey</Code>", { status: 404 });
-    return conditional(s, r.path.slice(3), r, next, loose, missing);
+    const named = version ? () => version(r.body) : next;
+    return conditional(s, r.path.slice(3), r, named, loose, missing);
   });
 }
 
@@ -286,6 +296,9 @@ export function fakeGitlab({
   );
 }
 
+/** What git calls these contents. */
+export const gitName = (bytes: Uint8Array) => hashOf("sha1", `blob ${bytes.length}\0`, bytes);
+
 /** All is written through commits: the file it is about comes first. */
 const committed = ({ method, path, body }: Received) => {
   if (method !== "POST")
@@ -295,10 +308,16 @@ const committed = ({ method, path, body }: Received) => {
 };
 
 /**
- * `loose`: ignores the version it is told to replace. `bySize`: tells versions apart by the size only, as Nextcloud does
- * within a second. A folder must be made before a file goes in it.
+ * `loose`: ignores the version it is told to replace. `second`: gives one version to all that is written in one, as
+ * Nextcloud does. A folder must be made before a file goes in it.
  */
-export function fakeWebdav({ loose = false, bySize = false } = {}): FakeStorage {
+export function fakeWebdav({
+  loose = false,
+  second,
+}: {
+  loose?: boolean;
+  second?: () => number;
+} = {}): FakeStorage {
   const root = "/dav/files/me";
   const folders = new Set([""]);
   const target: TargetInput = {
@@ -319,7 +338,7 @@ export function fakeWebdav({ loose = false, bySize = false } = {}): FakeStorage 
       return new Response("", { status: 201 });
     }
     if (r.method === "PUT" && !folders.has(above(path))) return new Response("", { status: 409 });
-    const version = bySize ? () => `s${r.body.length}` : next;
+    const version = second ? () => `s${second()}` : next;
     return conditional(s, path, r, version, loose, new Response("", { status: 404 }));
   });
 }

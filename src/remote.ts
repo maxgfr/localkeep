@@ -1,4 +1,5 @@
 import { type Bytes, b64, digest, fromB64, hex, utf8 } from "./bytes.js";
+import { diskRemote } from "./disk.js";
 import { KeepError } from "./errors.js";
 import { giteaRemote, gitlabRemote } from "./forges.js";
 import {
@@ -61,6 +62,7 @@ export const LIMITS: Record<TargetKind, { file: number; total: number }> = {
   gitea: { file: 20e6, total: 500e6 },
   s3: { file: 100e6, total: 5e9 },
   webdav: { file: 100e6, total: 5e9 },
+  disk: { file: 100e6, total: 5e9 },
 };
 
 // --- GitHub ---
@@ -269,7 +271,14 @@ export function openRemote(
     fetch = (url, init) => globalThis.fetch(url, init),
     signal,
     rest = sleep,
-  }: { fetch?: Fetch; signal?: AbortSignal; rest?: (ms: number) => Promise<void> } = {},
+    root,
+  }: {
+    fetch?: Fetch;
+    signal?: AbortSignal;
+    rest?: (ms: number) => Promise<void>;
+    /** The folder of a `disk`. */
+    root?: FileSystemDirectoryHandle | undefined;
+  } = {},
 ): Remote {
   // Where the address is the user's own, no answer may also be a server that does not let this site in.
   const own: Net = { fetch, signal, rest, unreachable: "cors" };
@@ -285,5 +294,9 @@ export function openRemote(
       return webdavRemote(target, app, own);
     case "s3":
       return s3Remote(target, app, own);
+    case "disk":
+      // Chosen in another browser, or forgotten by this one.
+      if (!root) throw new KeepError("not-found");
+      return diskRemote(target, app, own, root);
   }
 }

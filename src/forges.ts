@@ -101,12 +101,18 @@ export function giteaRemote(t: GiteaTarget, app: string, net: Net): Remote {
       return get(main);
     },
     async write(bytes, version) {
+      /** The last answer that does not tell whether it was written. */
+      let unsure: number | undefined;
       for (let i = 0; ; i++) {
         const a = await put(main, bytes, version);
         if (a.ok) return;
         if (!raced(a)) throw refused(a);
-        if ((await get(main))?.version !== version)
-          throw new KeepError("conflict", "conflict", a.status);
+        if (a.status >= 500) unsure = a.status;
+        const now = (await get(main))?.version;
+        if (now !== version) {
+          if (now && (await blobOf(bytes, now)) === now) return;
+          throw new KeepError("conflict", "conflict", unsure ?? a.status);
+        }
         if (i === RETRIES) throw a.status === 422 ? new KeepError("server") : refused(a);
         await net.rest(REST_MS);
       }
@@ -219,9 +225,11 @@ export function gitlabRemote(t: GitlabTarget, app: string, net: Net): Remote {
         const a = await commit(...actions);
         if (a.ok) return;
         if (a.status !== 400 || denied(a)) throw failure(a);
+        // Before the file: once another device took the turn, the file is no longer this version either.
+        const gone = version !== undefined && (await peek(turn(blob).file_path)) === undefined;
         if ((await peek(main)) !== version) throw new KeepError("conflict", "conflict", 400);
         if (i === RETRIES) throw refused(a);
-        if (version !== undefined && (await peek(turn(blob).file_path)) === undefined) {
+        if (gone) {
           // Put back by hand, without its turn. Of two devices that make it, git takes one: the other finds it there.
           const made = await commit(turn(blob));
           if (!made.ok && made.status !== 400) throw failure(made);

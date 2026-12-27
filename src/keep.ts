@@ -39,6 +39,8 @@ export interface Env {
   locks?: Pick<LockManager, "request"> | undefined;
   channel?: ((name: string) => BroadcastChannel) | undefined;
   fetch?: Fetch;
+  /** Keeps the folders that were chosen: only a browser can store them. */
+  folders?: Pick<Device, "folder" | "folderId">;
   now(): number;
   rest(ms: number): Promise<void>;
   online(): boolean;
@@ -86,6 +88,7 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
 
   const env: Env = { ...browser(), ...given };
   const device: Device = openDevice(app, env.indexedDB, options.atRest);
+  const folders = env.folders ?? device;
   const listeners = new Set<(state: KeepState) => void>();
   let state: KeepState = {
     ready: false,
@@ -271,17 +274,23 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
     mode: Mode,
   ): Promise<SyncContext> => {
     const { LIMITS, openRemote } = await import("./remote.js");
-    const { kind } = config.target;
+    const { target } = config;
+    const { kind } = target;
     if (!Object.hasOwn(LIMITS, kind)) throw new KeepError("kind", kind);
+    const root = target.kind === "disk" ? await folders.folder(target.id) : undefined;
+    if (root) await (await import("./disk.js")).letIn(root, mode !== "auto");
     const id = await backupId(config.target, config.key);
-    if (options.courier !== undefined && !carrier)
-      carrier = (await import("./courier.js")).courier(options.courier);
+    // A folder of this device is no call: this page reaches it itself.
+    const through = options.courier !== undefined && kind !== "disk";
+    if (through && !carrier)
+      carrier = (await import("./courier.js")).courier(options.courier as string | URL);
     return {
       adapter,
       device,
       remote:
-        carrier?.remote(config.target, app, control.signal) ??
-        openRemote(config.target, app, {
+        (through ? carrier?.remote(target, app, control.signal) : undefined) ??
+        openRemote(target, app, {
+          root,
           signal: control.signal,
           rest: env.rest,
           ...(env.fetch ? { fetch: env.fetch } : {}),
@@ -588,7 +597,16 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
     },
     async configure(input: TargetInput, { key, auto: byItself = true } = {}) {
       try {
-        const target = parseTarget(input);
+        const target = parseTarget(
+          "handle" in input
+            ? {
+                kind: input.kind,
+                id: await folders.folderId(input.handle),
+                name: input.handle.name,
+                folder: input.folder,
+              }
+            : input,
+        );
         const given = key === undefined ? undefined : parseKey(key);
         if (key !== undefined && !given) throw new KeepError("invalid", "key");
         set({ error: undefined });
@@ -712,10 +730,12 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
       if (!config) throw new KeepError("invalid", "sync is not set up");
       return writeSetupCode(config.target, config.key);
     },
-    async useSetupCode(code) {
+    async useSetupCode(code, handle) {
       try {
         const { target, key } = readSetupCode(code);
-        return await keep.configure(target, { key });
+        if (target.kind !== "disk") return await keep.configure(target, { key });
+        if (!handle) throw new KeepError("invalid", "handle");
+        return await keep.configure({ kind: "disk", handle, folder: target.folder }, { key });
       } catch (error) {
         return failed(error);
       }

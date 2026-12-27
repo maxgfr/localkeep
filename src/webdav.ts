@@ -1,6 +1,7 @@
 import { b64, utf8 } from "./bytes.js";
 import { KeepError } from "./errors.js";
 import {
+  type Answer,
   ask,
   BINARY,
   condition,
@@ -16,6 +17,12 @@ import {
 import type { Remote } from "./remote.js";
 import { filePath, partPath } from "./target.js";
 import type { WebdavTarget } from "./types.js";
+
+/** Accepted is not written: it may still fail. */
+const isDone = (a: Answer) => a.ok && a.status !== 202;
+
+/** Nextcloud gives the same version to all that is written to a file in one second. */
+const SECOND_MS = 1_100;
 
 /**
  * Nextcloud, ownCloud, a NAS, or any WebDAV server that keeps to `If-Match`, which `check` tries. They compare, then
@@ -71,14 +78,14 @@ export function webdavRemote(t: WebdavTarget, app: string, net: Net): Remote {
       await makeFolders(path);
       a = await send(path, bytes, extra);
     }
-    if (!a.ok) throw refused(a);
+    if (!isDone(a)) throw refused(a);
   };
   const write = async (path: string, bytes: Uint8Array, version: string | undefined) => {
     if (version === undefined) return put(path, bytes, condition(version));
     // It was read: its folder is there, or it went away with it.
     const a = await send(path, bytes, condition(version));
     if (a.status === 404 || a.status === 409) throw new KeepError("conflict", "conflict", a.status);
-    if (!a.ok) throw refused(a);
+    if (!isDone(a)) throw refused(a);
   };
   const main = filePath(t, app);
   return {
@@ -98,6 +105,7 @@ export function webdavRemote(t: WebdavTarget, app: string, net: Net): Remote {
           drop: async () => void (await call("DELETE", path)),
         },
         net.rest,
+        SECOND_MS,
       );
     },
   };
