@@ -1085,7 +1085,9 @@ export class LocalkeepPanel extends Base {
         this.#file = undefined;
         this.#fileInput = undefined;
         this.#mode = "merge";
-        return done && ["imported", { ...(done as ImportResult) }];
+        if (!done) return done;
+        const result = done as ImportResult;
+        return [result.refused ? "importedPartly" : "imported", { ...result }];
       });
     return this.#section(
       "fileTitle",

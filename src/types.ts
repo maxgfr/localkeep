@@ -56,7 +56,10 @@ export interface Adapter {
    * version both started from, `undefined` when there is none.
    */
   merge?(key: string, base: unknown, local: unknown, remote: unknown): unknown;
-  /** When a record was last changed. Leave out records the app creates by itself, such as default settings. */
+  /**
+   * When a record was last changed. Leave out records the app creates by itself, such as default settings. A text without
+   * a time zone is read as UTC, on every device.
+   */
   date?(key: string, value: unknown): Date | number | string | null | undefined;
   /** What the user calls a record, for the panel. */
   label?(key: string, value: unknown): string | undefined;
@@ -244,6 +247,8 @@ export interface ImportResult {
   removed: number;
   /** Records that differ from the file's and were kept as they are here. */
   kept: number;
+  /** Records of the file that the app refused, when there are any: they were left out. */
+  refused?: number;
 }
 
 export interface KeepOptions {

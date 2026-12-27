@@ -188,7 +188,101 @@ describe("large contents", () => {
   });
 });
 
+describe("what the app refuses, and the user asked for", () => {
+  /** One that says no to what it cannot read, as a write that does the rest or as `false`. */
+  const wary = (data: Map<string, unknown>, says: boolean): Adapter => {
+    const own = memoryAdapter(data);
+    const refused = new Set<string>();
+    return {
+      ...own,
+      owns: (key) => (refused.has(key) ? undefined : true),
+      skip: (key) => refused.has(key),
+      apply({ put, ...rest }) {
+        const fine = new Map([...put].filter(([, value]) => value !== "bad"));
+        for (const key of put.keys()) if (!fine.has(key)) refused.add(key);
+        if (says && fine.size < put.size) return false;
+        return own.apply({ ...rest, put: fine });
+      },
+    };
+  };
+
+  for (const says of [false, true]) {
+    it(`a version set aside stays there, ${says ? "said" : "left out"}`, async () => {
+      const s = fakeGithub();
+      const date = (_: string, value: unknown) => (value === "good" ? 2 : 1);
+      const [a, b] = [device(s.fetch, { date }), device(s.fetch)];
+      set(a, { "n/1": "bad" });
+      await link(a, s);
+      set(b, { "n/1": "good" });
+      const keep = b.open({ adapter: { ...wary(b.data, says), date } });
+      await link(b, s, keep);
+      const [aside] = keep.state.aside;
+      expect(aside?.key).toBe("n/1");
+      await expect(keep.restoreAside(aside?.id as string)).rejects.toMatchObject({
+        code: "version",
+      });
+      const again = b.open({ adapter: { ...wary(b.data, says), date } }, { locks: locks() });
+      await ok(again.sync());
+      const fresh = device(s.fetch);
+      await link(fresh, s);
+      expect(plain(fresh.data)).toEqual({ "n/1": "good" });
+      expect(fresh.keep.state.aside.map(({ id }) => id)).toEqual([aside?.id as string]);
+      await fresh.keep.restoreAside(aside?.id as string);
+      expect(plain(fresh.data)).toEqual({ "n/1": "bad" });
+    });
+
+    it(`an import and a safety copy say so, ${says ? "said" : "left out"}`, async () => {
+      const [a, b] = [device(fakeGithub().fetch), device(fakeGithub().fetch)];
+      set(a, { "n/1": "bad", "n/2": "new", "n/3": "bad" });
+      const file = await a.keep.exportFile();
+      set(b, { "n/1": "good", "n/2": "old" });
+      const keep = b.open({ adapter: wary(b.data, says) });
+      expect(await keep.importFile(file, { mode: "replace" })).toEqual({
+        added: 0,
+        replaced: 1,
+        removed: 0,
+        kept: 0,
+        refused: 2,
+      });
+      expect(plain(b.data)).toEqual({ "n/1": "good", "n/2": "new" });
+
+      const c = device(fakeGithub().fetch);
+      set(c, { "n/1": "bad", "n/2": "one" });
+      const other = device(fakeGithub().fetch);
+      set(other, { "n/1": "good", "n/2": "two" });
+      await c.keep.importFile(await other.keep.exportFile(), { mode: "replace" });
+      const later = c.open({ adapter: wary(c.data, says) });
+      while (!later.state.ready) await Bun.sleep(1);
+      await expect(later.restoreCopy(c.keep.state.copies[0]?.id as string)).rejects.toMatchObject({
+        code: "version",
+        message: "n/1",
+      });
+      expect(plain(c.data)).toEqual({ "n/1": "good", "n/2": "one" });
+    });
+  }
+});
+
 describe("records that have to move", () => {
+  it("one that moved before is not taken for the one that moves now", async () => {
+    const s = fakeGithub();
+    const fork: Adapter["fork"] = (_, value, seed) => [`n/${seed}`, value];
+    const [a, b] = [device(s.fetch, { fork }), device(s.fetch, { fork })];
+    set(a, { "n/1": "alice" });
+    set(b, { "n/1": "bob" });
+    await link(a, s);
+    await link(b, s);
+    await ok(a.keep.sync());
+    a.data.delete("n/1");
+    await ok(a.keep.sync());
+    await ok(b.keep.sync());
+    set(a, { "n/1": "carol" });
+    set(b, { "n/1": "bob" });
+    await ok(a.keep.sync());
+    await ok(b.keep.sync());
+    expect([...b.data.values()].sort()).toEqual(["bob", "carol"]);
+    expect(b.keep.state.aside).toHaveLength(1);
+  });
+
   for (const [name, make] of STORAGES) {
     it(`two that hold the same both stay, through ${name}`, async () => {
       const s = make();
@@ -266,16 +360,17 @@ describe("what comes and the app cannot read yet", () => {
           },
         },
       });
-      const sync = async () => {
+      /** The app forgets that it refused, or not before it was shut. */
+      const sync = async (goesOn = false) => {
         await ok(keep.sync());
-        refused.clear();
+        if (!goesOn) refused.clear();
       };
       set(a, { "n/1": { v: 1 }, "n/2": { v: 1 } });
       await link(a, s);
       await link(b, s, keep);
       set(a, { "n/1": { v: 2, bad: true } });
       await ok(a.keep.sync());
-      for (let i = 0; i < 3; i++) await sync();
+      for (let i = 0; i < 6; i++) await sync(i % 3 < 2);
       expect(plain(b.data)).toEqual({ "n/1": { v: 1 }, "n/2": { v: 1 } });
       expect(keep.state.aside).toEqual([]);
       await ok(a.keep.sync());
@@ -288,6 +383,7 @@ describe("what comes and the app cannot read yet", () => {
       // Deleted there while refused here: gone from both.
       set(a, { "n/1": { v: 4, bad: true } });
       await ok(a.keep.sync());
+      await sync(true);
       await sync();
       a.data.delete("n/1");
       await ok(a.keep.sync());
@@ -1602,10 +1698,35 @@ describe("a page that closed after writing in the app, then", () => {
       await ok(b.keep.sync());
       const all = { ...(value ? { "n/1": value } : {}), "n/2": "new" };
       expect(plain(b.data)).toEqual(all);
-      expect(b.keep.state.aside).toEqual([]);
+      // As it was before that sync, it may also be that nothing was written: the other version is kept too.
+      expect(b.keep.state.aside.map(({ key }) => key)).toEqual(value === "old" ? ["n/1"] : []);
       await ok(a.keep.sync());
       expect(plain(a.data)).toEqual(all);
     });
+
+  it("nothing written, and the very change made here since: what else came is not lost", async () => {
+    const s = fakeGithub();
+    const [a, b] = [device(s.fetch), device(s.fetch)];
+    set(a, { "p/pin": false, "p/x": "old" });
+    await link(a, s);
+    await link(b, s);
+    set(a, { "p/pin": true, "p/x": "from a" });
+    await ok(a.keep.sync());
+    await new Promise<void>((closed) => {
+      const apply = () => {
+        closed();
+        return never();
+      };
+      const adapter = { ...memoryAdapter(b.data), atomic: true, apply };
+      void b.open({ adapter }, { locks: locks() }).sync();
+    });
+    set(b, { "p/pin": true });
+    await ok(b.keep.sync());
+    const [aside] = b.keep.state.aside;
+    expect(aside?.key).toBe("p/x");
+    await b.keep.restoreAside(aside?.id as string);
+    expect(b.data.get("p/x")).toBe("from a");
+  });
 
   it("a record that both had changed, merged there, and deleted since stays deleted", async () => {
     const s = fakeGithub();

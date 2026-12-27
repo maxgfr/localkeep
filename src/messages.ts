@@ -109,7 +109,8 @@ export const en = {
   skippedTotal: "{label} ({size}): no room left for this app on this storage",
   skippedMissing: "{label}: its content is not on the storage; a device that has it will send it",
   asideTitle: "Set aside",
-  asideHint: "Changed on two devices at once. The most recent version was kept; here is the other.",
+  asideHint:
+    "Changed on two devices at once. One version was kept; here is the other, to put back if need be.",
   restore: "Put back",
   restoreNamed: "Put back {label}, {when}",
   dismiss: "Dismiss",
@@ -128,12 +129,14 @@ export const en = {
   exported: "Backup file created — check your downloads",
   file: "File to import",
   importMode: "What to do with the data here",
-  importMerge: "Add what is missing or newer",
+  importMerge: "Add what is missing, merge the rest",
   importReplace: "Replace everything",
   import: "Import the file",
   importReplaceAsk:
     "Everything here is replaced by the content of the file. A safety copy is kept.",
   imported: "{added} added, {replaced} replaced, {removed} removed, {kept} left as they are here",
+  importedPartly:
+    "{added} added, {replaced} replaced, {removed} removed, {kept} left as they are here, {refused} left out: this version of the app cannot read them",
   chooseFile: "Choose a file first.",
   disconnect: "Disconnect",
   disconnectAsk:
@@ -310,7 +313,7 @@ const fr: Messages = {
   skippedMissing: "{label} : son contenu n’est pas sur le stockage ; un appareil qui l’a l’enverra",
   asideTitle: "Mis de côté",
   asideHint:
-    "Modifié sur deux appareils à la fois. La version la plus récente a été gardée ; voici l’autre.",
+    "Modifié sur deux appareils à la fois. Une version a été gardée ; voici l’autre, à remettre au besoin.",
   restore: "Remettre",
   restoreNamed: "Remettre {label}, {when}",
   dismiss: "Écarter",
@@ -330,13 +333,15 @@ const fr: Messages = {
   exported: "Fichier de sauvegarde créé : regardez dans vos téléchargements",
   file: "Fichier à importer",
   importMode: "Que faire des données présentes",
-  importMerge: "Ajouter ce qui manque ou est plus récent",
+  importMerge: "Ajouter ce qui manque, fusionner le reste",
   importReplace: "Tout remplacer",
   import: "Importer le fichier",
   importReplaceAsk:
     "Tout ce qui est ici est remplacé par le contenu du fichier. Une copie de sécurité est gardée.",
   imported:
     "{added} ajoutés, {replaced} remplacés, {removed} supprimés, {kept} laissés tels qu’ici",
+  importedPartly:
+    "{added} ajoutés, {replaced} remplacés, {removed} supprimés, {kept} laissés tels qu’ici, {refused} laissés de côté : cette version de l’app ne sait pas les lire",
   chooseFile: "Choisissez d’abord un fichier.",
   disconnect: "Déconnecter",
   disconnectAsk:

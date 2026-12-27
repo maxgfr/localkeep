@@ -247,6 +247,43 @@ describe("idbAdapter", () => {
     }
   });
 
+  it("a record that moves is never there twice, which a unique index refuses", async () => {
+    const s = fakeGithub();
+    const make = async (name: string, theme: string) => {
+      const db = await new Promise<IDBDatabase>((resolve) => {
+        const request = new IDBFactory().open("app", 1);
+        request.onupgradeneeded = () => {
+          const store = { keyPath: "id", autoIncrement: true };
+          const people = request.result.createObjectStore("people", store);
+          people.createIndex("name", "name", { unique: true });
+        };
+        request.onsuccess = () => resolve(request.result as unknown as IDBDatabase);
+      });
+      await put(db, "people", { name });
+      const settings = new Map<string, unknown>([["theme", theme]]);
+      const adapter = joinAdapters("tick", 1, {
+        db: idbAdapter({
+          app: "tick",
+          schema: 1,
+          open: () => db,
+          stores: ["people"],
+          standalone: ["people"],
+        }),
+        settings: memoryAdapter(settings),
+      });
+      return { adapter, keep: device(s.fetch).open({ adapter }) };
+    };
+    const [a, b] = [await make("Alice", "dark"), await make("Bob", "light")];
+    for (const { keep } of [a, b])
+      expect(await keep.configure(s.target, { key: KEY, auto: false })).toMatchObject({
+        status: "done",
+      });
+    const names = [...(await b.adapter.read()).values()].map(
+      (value) => (value as { name?: string }).name,
+    );
+    expect(names.filter(Boolean).sort()).toEqual(["Alice", "Bob"]);
+  });
+
   it("does not turn the records of one device over to a list of another", async () => {
     const s = fakeGithub();
     const make = async (name: string, more: object) => {

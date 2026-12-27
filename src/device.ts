@@ -44,6 +44,8 @@ export interface Base {
   rev: number;
   tip: string;
   hashes: Map<string, string>;
+  /** Those of `hashes` that the app left out then: not there once it keeps them again, they were not deleted. */
+  left?: ReadonlySet<string>;
   /** The sealed file itself: gives a merge the version both sides started from. */
   file: Uint8Array | undefined;
 }
