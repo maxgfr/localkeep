@@ -249,9 +249,12 @@ for (const [name, kind, make, fields] of [
     await serve(context, storage, origins);
     const page = await open(context);
     await add(page, "one");
-    await page.evaluate(() =>
-      notes.put({ id: "big", text: "large", file: new Blob(["x".repeat(70_000)]) }),
-    );
+    // As above: no Blob in WebKit's private windows.
+    await page.evaluate((blob) => {
+      const file = new Blob(["x".repeat(70_000)]);
+      const bytes = new Uint8Array(70_000).fill(120).buffer;
+      return notes.put({ id: "big", text: "large", file: blob ? file : bytes });
+    }, test.info().project.name !== "webkit");
     await page.locator(`#kind-${kind}`).check();
     await expect(page.getByLabel("Address")).toHaveValue(fields.Address);
     await page.getByLabel("Address").fill(target.url as string);

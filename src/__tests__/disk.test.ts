@@ -1,10 +1,13 @@
 import { describe, expect, it } from "bun:test";
+import type { Bytes } from "../bytes.js";
 import { letIn } from "../disk.js";
+import { unpackFile } from "../file.js";
 import type { Env } from "../keep.js";
 import { openRemote } from "../remote.js";
+import { openFile } from "../seal.js";
 import { parseTarget, readSetupCode, targetId } from "../target.js";
-import type { SyncResult } from "../types.js";
-import { device, plain, type TestDevice } from "./devices.js";
+import type { Adapter, SyncResult } from "../types.js";
+import { device, pass, plain, type TestDevice } from "./devices.js";
 
 const error = (name: string) => new DOMException(name, name);
 type Dir = Map<string, Dir | { bytes: Uint8Array }>;
@@ -163,7 +166,7 @@ describe("a folder of the device", () => {
     const [a, b] = [make(), make()];
     a.data.set("n/1", { text: "one" }).set("n/2", some(7, 100_000));
     await ok(a.keep.configure({ kind: "disk", handle: real(folder) }));
-    expect(a.keep.state.target).toEqual({ kind: "disk", name: "Drive: localkeep" });
+    expect(a.keep.state.target).toMatchObject({ kind: "disk", name: "Drive: localkeep" });
     const code = await a.keep.setupCode();
     expect(await b.keep.useSetupCode(code)).toMatchObject({ error: { message: "handle" } });
     await ok(b.keep.useSetupCode(code, real(new FakeFolder("My Drive", folder.dir))));
@@ -202,6 +205,246 @@ describe("a folder of the device", () => {
       expect(Object.keys(plain(d.data))).toEqual(["n/1", "n/2", "n/a", "n/b"]);
     expect(a.data.get("n/1")).toBe(b.data.get("n/1"));
     expect(a.keep.state.aside.map(({ key }) => key)).toContain("n/1");
+  });
+
+  describe("written by two devices at once, whichever file the cloud's program keeps", () => {
+    const n = (v: unknown, name = "n") => (v as Record<string, number> | undefined)?.[name] ?? 0;
+    /** Adds up what each side added, under each name. */
+    const merge: Adapter["merge"] = (_, base, l, r) =>
+      Object.fromEntries(
+        [...new Set([l, r].flatMap((v) => Object.keys(v as object)))]
+          .sort()
+          .map((name) => [name, n(l, name) + n(r, name) - n(base, name)]),
+      );
+    type Copy = { d: TestDevice; folder: FakeFolder };
+    /** Devices that are up to date, each with its own copy of the folder. */
+    const several = async (count: number, first: Record<string, unknown>) => {
+      const all: Copy[] = [];
+      for (let i = 0; i < count; i++) {
+        const [one] = all;
+        const folder = new FakeFolder("Drive", one && structuredClone(one.folder.dir));
+        const d = device(nothing, { merge }, { folders: chosen() });
+        if (one) await ok(d.keep.useSetupCode(await one.d.keep.setupCode(), real(folder)));
+        else {
+          for (const [key, value] of Object.entries(first)) d.data.set(key, value);
+          await ok(d.keep.configure({ kind: "disk", handle: real(folder) }));
+        }
+        all.push({ d, folder });
+      }
+      return all as [Copy, Copy, Copy];
+    };
+    const sync = ({ d }: Copy) => ok(d.keep.sync());
+    /** The program brings `to` the file of `from`, in the place of its own. */
+    const bring = (from: Copy, to: Copy) => {
+      fileOf(to.folder).bytes = fileOf(from.folder).bytes;
+      return sync(to);
+    };
+    const add = (one: Copy, by = 1) => one.d.data.set("n/1", { n: n(one.d.data.get("n/1")) + by });
+
+    it("counts once what each has added, and deletes what one has deleted", async () => {
+      const [a, b] = await several(2, { "n/1": { n: 10 }, "n/2": { n: 2 }, "n/3": { n: 3 } });
+      add(a);
+      add(b, 2);
+      a.d.data.delete("n/2");
+      await sync(a);
+      await sync(b);
+      await bring(b, a);
+      await bring(a, b);
+      for (const { d } of [a, b]) {
+        expect(plain(d.data)).toEqual({ "n/1": { n: 13 }, "n/3": { n: 3 } });
+        expect(d.keep.state.aside).toEqual([]);
+      }
+    });
+
+    it("after days on their own too", async () => {
+      const [a, b] = await several(2, { "n/1": { n: 10 } });
+      for (let i = 0; i < 40; i++) {
+        add(a);
+        add(b, 100);
+        await sync(a);
+        await sync(b);
+      }
+      await bring(a, b);
+      await bring(b, a);
+      for (const { d } of [a, b]) expect(d.data.get("n/1")).toEqual({ n: 4050 });
+    });
+
+    it("once for a third device that had seen the file that was not kept", async () => {
+      const [a, b, c] = await several(3, { "n/1": { n: 10 } });
+      add(a);
+      add(b, 2);
+      await sync(a);
+      await sync(b);
+      await bring(b, c);
+      await bring(a, b);
+      await bring(b, c);
+      await bring(c, a);
+      for (const { d } of [a, b, c]) expect(d.data.get("n/1")).toEqual({ n: 13 });
+    });
+
+    it("sets one aside when the last version in common is no longer here", async () => {
+      const [a, b] = await several(2, { "n/1": { n: 10 } });
+      add(a);
+      await sync(a);
+      await bring(a, b);
+      // Many versions of `a` since the one that `b` went on from.
+      for (let i = 0; i < 40; i++) {
+        add(a);
+        await sync(a);
+      }
+      add(b, 1000);
+      await sync(b);
+      await bring(b, a);
+      await bring(a, b);
+      expect(a.d.data).toEqual(b.d.data);
+      const { aside } = a.d.keep.state;
+      expect(aside.map(({ key }) => key)).toEqual(["n/1"]);
+      const kept = n(a.d.data.get("n/1"));
+      await a.d.keep.restoreAside((aside[0] as { id: string }).id);
+      expect([kept, n(a.d.data.get("n/1"))].sort()).toEqual([1011, 51]);
+    });
+
+    it("an older file that the user put back stays, whoever finds it first", async () => {
+      const [a, b] = await several(2, { "n/1": { n: 10 }, "n/2": { n: 2 } });
+      const before = fileOf(a.folder).bytes;
+      a.d.data.delete("n/2");
+      await sync(a);
+      await bring(a, b);
+      a.d.data.set("n/3", { n: 3 });
+      await sync(a);
+      await bring(a, b);
+      fileOf(b.folder).bytes = before;
+      await sync(b);
+      expect(Object.keys(plain(b.d.data))).toEqual(["n/1", "n/2", "n/3"]);
+      await bring(b, a);
+      expect(Object.keys(plain(a.d.data))).toEqual(["n/1", "n/2", "n/3"]);
+    });
+
+    it("at random", async () => {
+      for (let seed = 1; seed <= 40; seed++) {
+        let state = seed;
+        const chance = (below: number) => {
+          state = (state * 48271) % 2147483647;
+          return state % below;
+        };
+        const all = await several(3, { "n/1": { n: 0 } });
+        const key = (await all[0].d.keep.readKey()) as string;
+        const inside = async ({ folder }: Copy) =>
+          unpackFile(await openFile(key, "tick", fileOf(folder).bytes as Bytes), 1);
+        const logOf = async (one: Copy) => (await inside(one)).log;
+        /** Such a program never puts a file in the place of one that was made from it. */
+        const isLate = async (from: Copy, to: Copy) =>
+          (await logOf(to)).includes((await logOf(from))[0] as string);
+        const pick = () => all[chance(3)] as Copy;
+        const total: Record<string, number> = { n: 0 };
+        let made = 0;
+        const expected = new Set<string>(["n/1"]);
+        for (let i = 0; i < 40; i++) {
+          const one = pick();
+          const what = chance(6);
+          if (what === 0) {
+            const name = `by ${++made}`;
+            total[name] = 1;
+            one.d.data.set("n/1", { ...(one.d.data.get("n/1") as object), [name]: 1 });
+          } else if (what === 1) {
+            const key = `n/new ${++made}`;
+            one.d.data.set(key, { n: 1 });
+            expected.add(key);
+          } else if (what === 2) {
+            const key = [...one.d.data.keys()].find((k) => k.startsWith("n/new"));
+            if (key) {
+              one.d.data.delete(key);
+              expected.delete(key);
+            }
+          } else if (what === 3) {
+            const other = pick();
+            if (!(await isLate(one, other))) await bring(one, other);
+          } else await sync(one);
+        }
+        for (let round = 0; round < 3; round++)
+          for (const [i, one] of all.entries()) {
+            const other = all[(i + 1) % 3] as Copy;
+            await sync(one);
+            if (!(await isLate(one, other))) await bring(one, other);
+          }
+        const aside = JSON.stringify((await inside(all[0])).aside);
+        for (const { d } of all) {
+          expect([seed, plain(d.data)]).toEqual([seed, plain(all[0].d.data)]);
+          // Whatever each has taken from the others, nothing is lost, and nothing counts twice.
+          for (const key of expected)
+            expect([seed, key, d.data.has(key)]).toEqual([seed, key, true]);
+          const counts = d.data.get("n/1") as Record<string, number>;
+          for (const [name, times] of Object.entries(counts))
+            expect([seed, name, times <= 1]).toEqual([seed, name, true]);
+          const missing = Object.keys(total).filter((k) => k !== "n" && !((counts[k] ?? 0) > 0));
+          expect([seed, missing.filter((name) => !aside.includes(name))]).toEqual([seed, []]);
+        }
+      }
+    });
+  });
+
+  it("is written by itself without a network", async () => {
+    const folder = new FakeFolder("Drive");
+    let due: (() => void) | undefined;
+    const later = (run: () => void) => {
+      due = run;
+      return () => {
+        due = undefined;
+      };
+    };
+    const d = device(nothing, {}, { folders: chosen(), online: () => false, later });
+    d.data.set("n/1", 1);
+    await ok(d.keep.configure({ kind: "disk", handle: real(folder) }));
+    const before = fileOf(folder).bytes;
+    d.data.set("n/2", 2);
+    d.keep.changed();
+    pass(60_000);
+    due?.();
+    for (let i = 0; i < 100 && fileOf(folder).bytes === before; i++) await Bun.sleep(5);
+    expect(fileOf(folder).bytes).not.toEqual(before);
+    d.keep.close();
+  });
+
+  it("nothing of a folder just chosen comes after everything was forgotten", async () => {
+    const folder = new FakeFolder("Drive");
+    const folders = chosen();
+    let go = () => {};
+    const waiting = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    let noted = () => {};
+    const noting = new Promise<void>((resolve) => {
+      noted = resolve;
+    });
+    const slow: typeof folders = {
+      ...folders,
+      async folderId(handle) {
+        noted();
+        await waiting;
+        return folders.folderId(handle);
+      },
+    };
+    const d = device(nothing, {}, { folders: slow });
+    d.data.set("n/1", 1);
+    const setup = d.keep.configure({ kind: "disk", handle: real(folder) });
+    await noting;
+    const forgotten = d.keep.forget();
+    go();
+    expect(await setup).toMatchObject({ error: { code: "stopped" } });
+    await forgotten;
+    expect(d.keep.state.target).toBeUndefined();
+    expect(folder.dir.size).toBe(0);
+  });
+
+  it("two folders of one name are told apart by who shows them", async () => {
+    const d = make();
+    d.data.set("n/1", 1);
+    await ok(d.keep.configure({ kind: "disk", handle: real(new FakeFolder("Drive")) }));
+    const { target: first, keyId } = d.keep.state;
+    await ok(d.keep.configure({ kind: "disk", handle: real(new FakeFolder("Drive")) }));
+    expect(d.keep.state.keyId).toBe(keyId as string);
+    expect(d.keep.state.target?.name).toBe(first?.name as string);
+    expect(d.keep.state.target).not.toEqual(first as NonNullable<typeof first>);
   });
 
   it("asks the user only after a button was pressed", async () => {

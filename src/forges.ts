@@ -108,7 +108,13 @@ export function giteaRemote(t: GiteaTarget, app: string, net: Net): Remote {
         if (a.ok) return;
         if (!raced(a)) throw refused(a);
         if (a.status >= 500) unsure = a.status;
-        const now = (await get(main))?.version;
+        const now = await get(main).then(
+          (found) => found?.version,
+          (error) => {
+            // Nor does this one tell, be it the conflict of another.
+            throw unsure ? new KeepError("server", String(error), unsure) : error;
+          },
+        );
         if (now !== version) {
           if (now && (await blobOf(bytes, now)) === now) return;
           throw new KeepError("conflict", "conflict", unsure ?? a.status);
@@ -230,8 +236,10 @@ export function gitlabRemote(t: GitlabTarget, app: string, net: Net): Remote {
         if ((await peek(main)) !== version) throw new KeepError("conflict", "conflict", 400);
         if (i === RETRIES) throw refused(a);
         if (gone) {
-          // Put back by hand, without its turn. Of two devices that make it, git takes one: the other finds it there.
-          const made = await commit(turn(blob));
+          // Put back by hand, without its turn. Of two devices that make it, git takes one, and never again for this
+          // commit: a call that comes late must not bring back a turn that was taken meanwhile.
+          const once = { ...turn(blob), file_path: partPath(t, app, `again-${last}`) };
+          const made = await commit(turn(blob), once);
           if (!made.ok && made.status !== 400) throw failure(made);
         } else await net.rest(REST_MS);
       }

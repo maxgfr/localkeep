@@ -53,6 +53,14 @@ const UNSURE = "?";
 /** Writings without an answer that are remembered, and how many with their contents. */
 const SENT = 100;
 const SENT_WHOLE = 4;
+/**
+ * In a file's log, on a storage that others keep a copy of: what comes after it was put back in the place of later
+ * versions. A device that has one of those must not take it for what two devices went on from, each on its own.
+ */
+const PUT_BACK = "-";
+/** Versions kept to find the last one in common, and their size altogether. */
+const STEPS = 32;
+const STEPS_SIZE = 8 << 20;
 /** What sealing adds to a content. */
 const OVERHEAD = 256;
 
@@ -64,6 +72,11 @@ export interface SyncContext {
   /** What this storage and this key are remembered under. */
   id: string;
   limits: { file: number; total: number };
+  /**
+   * Each device has its own copy of the storage, that a program joins with the others': the file may hold versions that
+   * another device wrote without having seen this one's.
+   */
+  copied?: boolean;
   now(): number;
   rest(ms: number): Promise<void>;
   /** Rejects with `stopped` once this sync must leave the device alone. */
@@ -98,6 +111,8 @@ const journalKey = (id: string) => JOURNAL + id;
 /** What becomes the base if one of the last writings arrived, although its answer did not. The last one first. */
 const sentKey = (id: string) => `sent:${id}`;
 const sentTo = async (device: Device, id: string) => (await device.get<Sent[]>(sentKey(id))) ?? [];
+/** The versions this device took in, the last one first, where one of them may be the last in common. */
+const stepsKey = (id: string) => `steps:${id}`;
 const askedKey = (id: string) => `asked:${id}`;
 /**
  * New records the app was given and has not shown since, by key. One that is not there is taken for deleted by the user,
@@ -426,6 +441,62 @@ type Contents = ReturnType<typeof contents>;
  */
 const follows = (file: MainFile, base: Base): boolean => file.log.includes(base.tip);
 
+const sameHashes = (a: Map<string, string>, b: Map<string, string>) =>
+  a.size === b.size && [...a].every(([key, hash]) => b.get(key) === hash);
+
+/** Remembers the last version taken in: always the last one of another device too, which this one's follow. */
+async function stepsTo({ device, id }: SyncContext, known: Base): Promise<Base[]> {
+  const before = (await device.get<Base[]>(stepsKey(id))) ?? [];
+  const [last] = before;
+  if (!known.tip || (last?.tip === known.tip && sameHashes(last.hashes, known.hashes)))
+    return before;
+  const all = [known, ...before.filter(({ tip }) => tip !== known.tip)];
+  const shared = all.findIndex(({ own }) => !own);
+  let size = 0;
+  const steps = all.filter((step, i) => {
+    size += step.file?.length ?? 0;
+    return i === 0 || i === shared || (i < STEPS && size <= STEPS_SIZE);
+  });
+  await device.set(stepsKey(id), steps);
+  return steps;
+}
+
+/**
+ * Where a device's copy of the storage does not go on from the version it last took in: another device wrote on its own
+ * copy meanwhile, and the program that joins them kept that one. Both went on from the last version in common.
+ */
+async function apart(
+  ctx: SyncContext,
+  theirs: MainFile,
+  known: Base,
+  steps: Base[],
+): Promise<{ start?: Base; common: boolean; log: string[] }> {
+  const { log } = theirs;
+  const own = (await openBase(ctx, known))?.log ?? [];
+  // One of the versions this device's last one was made from: the user went back to it.
+  if (own.includes(log[0] ?? "")) return { common: false, log: [PUT_BACK, ...log] };
+  const end = log.indexOf(PUT_BACK);
+  const mine = new Set(own);
+  const common = log.slice(0, end < 0 ? undefined : end).filter((tip) => mine.has(tip));
+  if (common.length === 0) return { common: false, log };
+  /** The one made from all the others: from any other, what those hold would count as new on both sides. */
+  const lastOf = async () => {
+    for (const step of steps) {
+      if (!common.includes(step.tip)) continue;
+      const from = new Set((await openBase(ctx, step))?.log);
+      if (common.every((tip) => from.has(tip))) return step;
+    }
+    return undefined;
+  };
+  const there = new Set(log);
+  return {
+    start: await lastOf(),
+    common: true,
+    // The next version comes after those of both: whoever has either goes on from it.
+    log: [...own.filter((tip) => !there.has(tip)), ...log],
+  };
+}
+
 /**
  * What this device last took in. The page may have closed, or an answer been lost, before that was written down: what
  * the app and the file hold now tells how far it had gone.
@@ -595,17 +666,21 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
     if (theirs) await migrated(adapter, theirs, value, local.parts);
 
     const known = await lastTaken(ctx, theirs, local, pending);
-    const start =
-      known && theirs && follows(theirs, known)
-        ? await startOf(ctx, known, local.parts, theirs)
+    const goesOn = !!known && !!theirs && follows(theirs, known);
+    const steps = ctx.copied && known ? await stepsTo(ctx, known) : [];
+    const split =
+      ctx.copied && known?.tip && theirs && !goesOn
+        ? await apart(ctx, theirs, known, steps)
         : undefined;
+    const from = goesOn ? known : split?.start;
+    const start = from && theirs ? await startOf(ctx, from, local.parts, theirs) : undefined;
     // Without a common version nothing can be told deleted: the union.
     const base = start && new Map(start.hashes);
     const { answer } = ctx;
     const unanswered = new Set((await device.get<Asked>(askedKey(id)))?.unanswered);
     if (base && answer?.choice === "keep") bringBack(base, answer.plan, unanswered, local, theirs);
     // The storage may have been put back to an older version, or emptied: what was set aside since is not in it.
-    if (known && !base) await recoverAside(ctx, known, theirs, pending, places);
+    if (known && !goesOn) await recoverAside(ctx, known, theirs, pending, places);
     /** Without a common version, which of the two is shown; the other is set aside. */
     const localWins = (key: string, l: Entry, r: Entry) => {
       if (base || !known || !theirs) return base !== undefined && l.hash > r.hash;
@@ -638,7 +713,7 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
 
     /** `undefined` when there is no merging: what both started from is known, and cannot be had. */
     const mergeOf = async (key: string, b: string | undefined, mine: unknown, other: unknown) => {
-      if (!adapter.merge) return undefined;
+      if (!adapter.merge || (split?.common && !start)) return undefined;
       try {
         const from = b === undefined ? undefined : await start?.value(key);
         return await mergeValues(adapter, key, from, mine, other);
@@ -770,7 +845,8 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
           if (hashes.has(key) && (base ? other && base.get(key) === UNSURE : other || edited))
             hashes.set(key, UNSURE);
         }
-      return { rev: file.rev, tip: file.log[0] ?? "", hashes, file: bytes };
+      const own = file === theirs ? {} : { own: true };
+      return { rev: file.rev, tip: file.log[0] ?? "", hashes, file: bytes, ...own };
     };
     if (theirs && found && (put.size > 0 || plan.remove.length > 0)) {
       const touching = [...put.keys(), ...plan.remove];
@@ -841,12 +917,14 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
     }
 
     // --- The storage ---
-    const next = await compose(ctx, plan.file, theirs, pending, all, places);
+    const next = await compose(ctx, plan.file, theirs, pending, all, places, split?.log);
     let sealed = found?.bytes;
     if (next.changed) {
       sealed = await sealFile(ctx.key, adapter.app, await packFile(next.file));
       if (sealed.length > ctx.limits.file) throw new KeepError("too-big");
       await ctx.goOn();
+      // Another device may go on from it too, without having seen what is written here.
+      if (ctx.copied && theirs && found) await stepsTo(ctx, taken(theirs, found.bytes));
       const sent = await sentTo(device, id);
       const mine: Sent = { ...taken(next.file, sealed), after: theirs?.log[0] ?? "" };
       const all = [
@@ -1108,6 +1186,8 @@ async function compose(
   pending: Pending,
   { source, load, lost, fetched }: Contents,
   places: ReadonlyMap<string, Place>,
+  /** The versions it comes after, when they are not only those of `theirs`. */
+  after?: string[],
 ): Promise<{ file: MainFile; changed: boolean; uploads: Map<string, string> | undefined }> {
   const { adapter, device, remote, id, key } = ctx;
   const now = ctx.now();
@@ -1193,7 +1273,7 @@ async function compose(
   let log = theirs?.log ?? [];
   if (changed) {
     rev++;
-    log = [randomHex(6), ...log].slice(0, LOG);
+    log = [randomHex(6), ...(after ?? log)].slice(0, LOG);
   }
   // Those the file does not name after all are only known here.
   for (const [hash, name] of uploads) if (parts.get(hash)?.name === name) uploads.delete(hash);

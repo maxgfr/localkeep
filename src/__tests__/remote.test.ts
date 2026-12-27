@@ -211,6 +211,27 @@ describe("storages", () => {
     expect([...s.files.keys()].filter((path) => path.includes("turn-"))).toHaveLength(1);
   });
 
+  it("GitLab: a turn made again late does not come back once it was taken", async () => {
+    const s = fakeGitlab();
+    const [a, b] = [remoteOf(s), remoteOf(s)];
+    await a.write(bytes, undefined);
+    const version = (await a.read())?.version;
+    const turns = () => [...s.files.keys()].filter((path) => path.includes("turn-"));
+    // Put back by hand, without its turn.
+    for (const path of turns()) s.files.delete(path);
+    let commits = 0;
+    s.before = async (method) => {
+      // The second one of `a` makes the turn again: it is late, and `b` does all of it meanwhile.
+      if (method !== "PUT" || ++commits !== 2) return undefined;
+      delete s.before;
+      await b.write(other, version);
+      return undefined;
+    };
+    await expect(a.write(bytes, version)).rejects.toMatchObject({ code: "conflict" });
+    expect((await a.read())?.bytes).toEqual(other);
+    expect(turns()).toEqual([`localkeep/tick.parts/turn-${gitName(other)}`]);
+  });
+
   it("GitLab: another app's commit is waited for, a file put back by hand is taken as it is", async () => {
     const s = fakeGitlab();
     const remote = remoteOf(s);
@@ -292,6 +313,20 @@ describe("storages", () => {
       code: "conflict",
       status: 500,
     });
+  });
+
+  it("Codeberg: nor does a conflict met while looking for what it wrote", async () => {
+    const s = fakeGitea();
+    const remote = remoteOf(s);
+    await remote.write(bytes, undefined);
+    const version = (await remote.read())?.version;
+    let failed = false;
+    s.before = (method) => {
+      if (method === "PUT") failed = true;
+      return failed ? json({}, method === "PUT" ? 500 : 409) : undefined;
+    };
+    const lost = await remote.write(other, version).catch((error) => error);
+    expect(lost).toMatchObject({ code: "server", status: 500 });
   });
 
   it("Codeberg: a token without the right is told at once", async () => {

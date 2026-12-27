@@ -268,6 +268,14 @@ describe("the switch", () => {
     expect(sync.isSetUp()).toBe(false);
   });
 
+  it("has nothing to forget in a browser without databases, with its module or without", async () => {
+    Object.assign(globalThis, { indexedDB: undefined });
+    const d = device(fakeGithub().fetch, {}, { indexedDB: undefined });
+    await d.keep.forget();
+    await app(d).sync.forget();
+    d.keep.close();
+  });
+
   it("makes no database to forget where there is none", async () => {
     const d = device(fakeGithub().fetch);
     const factory = new IDBFactory();

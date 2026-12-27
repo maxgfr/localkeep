@@ -190,7 +190,14 @@ export interface KeepState {
   /** False until the stored settings are read, and again for a moment when everything is forgotten, in any tab. */
   ready: boolean;
   /** Where the data is kept, without the credentials; undefined when sync is off. */
-  target: { kind: TargetKind; name: string } | undefined;
+  target:
+    | {
+        kind: TargetKind;
+        name: string;
+        /** Of a folder of this device only: another one may have the same name. */
+        id?: string;
+      }
+    | undefined;
   /** Names the encryption key without telling anything of it: it changes when the key does. */
   keyId: string | undefined;
   /**

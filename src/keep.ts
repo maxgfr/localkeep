@@ -196,7 +196,11 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
    * What a setup that did not end brought here must go to no other storage, in use or not, unless the user gives it up.
    */
   const isHeld = (setups: Setup[]) => setups.some((s) => s.applied);
-  const named = ({ target }: Config) => ({ kind: target.kind, name: nameOf(target) });
+  const named = ({ target }: Config) => ({
+    kind: target.kind,
+    name: nameOf(target),
+    ...(target.kind === "disk" ? { id: target.id } : {}),
+  });
   /** The settings that this tab shows. */
   let seen: Config | undefined;
   const show = async ({ config, setups }: Settings) => {
@@ -298,6 +302,7 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
       key: config.key,
       id,
       limits: LIMITS[kind],
+      copied: kind === "disk",
       now: env.now,
       rest: env.rest,
       onApplied: applied,
@@ -446,7 +451,9 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
     try {
       const { config, setups } = await device.settings();
       held = !!config?.auto && isHeld(setups);
-      if (!config?.auto || held || !env.online()) return;
+      if (!config?.auto || held) return;
+      // A folder of this device needs no network.
+      if (config.target.kind !== "disk" && !env.online()) return;
       const left = ((await device.get<number>("tried")) ?? 0) + GAP_MS - env.now();
       if (left > 0 && left <= GAP_MS) {
         if (!cancel) schedule(left);
@@ -597,20 +604,16 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
     },
     async configure(input: TargetInput, { key, auto: byItself = true } = {}) {
       try {
-        const target = parseTarget(
-          "handle" in input
-            ? {
-                kind: input.kind,
-                id: await folders.folderId(input.handle),
-                name: input.handle.name,
-                folder: input.folder,
-              }
-            : input,
-        );
+        const handle = "handle" in input ? input.handle : undefined;
+        const { kind, folder } = input;
+        const at = (id: string) => ({ kind, id, name: handle?.name, folder });
+        const typed = parseTarget(handle ? at("?") : input);
         const given = key === undefined ? undefined : parseKey(key);
         if (key !== undefined && !given) throw new KeepError("invalid", "key");
         set({ error: undefined });
         return await setUp(async ({ config, setups }, turned) => {
+          // Noted in its turn: nothing of it comes after the user has forgotten everything.
+          const target = handle ? parseTarget(at(await folders.folderId(handle))) : typed;
           const known = [...(config ? [config] : []), ...setups];
           const there = known.filter((c) => targetId(c.target) === targetId(target));
           // Of several setups that did not end, the file may be the first one's. And a new storage takes the key of the

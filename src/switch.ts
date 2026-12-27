@@ -73,6 +73,8 @@ export function syncSwitch<Loaded extends { keep: Pick<Keep, "changed" | "forget
    */
   const empty = () =>
     new Promise<void>((resolve, reject) => {
+      // A browser without any database holds nothing.
+      if (!globalThis.indexedDB) return resolve();
       const request = indexedDB.open(name);
       let none = false;
       request.onupgradeneeded = () => {

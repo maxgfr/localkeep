@@ -131,7 +131,8 @@ When another tab sets sync up, the module is loaded here too, and what is typed 
 - **A record changed on two devices**: `merge`, with the version both started from, else the most recent `date`, else
   always the same one of the two. The other version is set aside, in the file, for every device to put back. Past 100,
   those older than 90 days go. A `merge` that adds up (a counter) counts twice what came through two storages, or from
-  one put back to an older version.
+  one put back to an older version. In a local folder, two devices may write before the program that syncs it has brought
+  one the other's file: whichever it keeps, both are merged from the last version they had in common.
 - **A device was away for more than 1,000 versions, or the storage was put back to an older one**: what was deleted
   cannot be told from what is new, so nothing is deleted and both sides are joined.
 - **Too much would go** (at least 5 records and more than a third of either side, or this device is suddenly empty): the

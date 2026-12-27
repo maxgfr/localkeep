@@ -45,6 +45,8 @@ export interface Base {
   hashes: Map<string, string>;
   /** The sealed file itself: gives a merge the version both sides started from. */
   file: Uint8Array | undefined;
+  /** This device wrote it. */
+  own?: boolean;
 }
 
 /** A writing whose answer did not come: the base once it has arrived, and the version it was to replace. */
@@ -393,6 +395,8 @@ export function openDevice(app: string, factory: IDBFactory, atRest?: CryptoKey)
       return id;
     },
     async erase() {
+      // A browser without any database holds nothing: what the user erases must go on.
+      if (!factory) return;
       // Whatever key it was made with.
       await raw("readwrite", ({ kv, copies }) =>
         Promise.all([kv, copies].map((s) => wait(s.clear()))),
