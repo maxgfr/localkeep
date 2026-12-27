@@ -1,6 +1,13 @@
 import AxeBuilder from "@axe-core/playwright";
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
-import { type FakeStorage, fakeGithub, fakeS3 } from "../src/__tests__/fakes.js";
+import {
+  type FakeStorage,
+  fakeGitea,
+  fakeGithub,
+  fakeGitlab,
+  fakeS3,
+  fakeWebdav,
+} from "../src/__tests__/fakes.js";
 
 declare global {
   var refuse: (() => void) | undefined;
@@ -15,15 +22,21 @@ declare global {
 
 /** The storage's answers to a context's requests, those of the courier page included, with the CORS of a bucket. */
 async function serve(context: BrowserContext, storage: FakeStorage, origins: string[] = []) {
-  const url =
-    storage.target.kind === "s3" ? `${storage.target.endpoint}/**` : "https://api.github.com/**";
-  await context.route(url, async (route) => {
+  const { target } = storage;
+  const site =
+    "url" in target && target.url
+      ? new URL(target.url).origin
+      : target.kind === "s3"
+        ? target.endpoint
+        : "https://api.github.com";
+  await context.route(`${site}/**`, async (route) => {
     const request = route.request();
     const headers = {
       "access-control-allow-origin": "*",
       "access-control-allow-headers": "*, authorization",
-      "access-control-allow-methods": "GET, PUT, DELETE",
-      "access-control-expose-headers": "ETag",
+      "access-control-allow-methods": "GET, HEAD, POST, PUT, DELETE, MKCOL",
+      "access-control-expose-headers":
+        "ETag, X-Gitlab-Blob-Id, X-Gitlab-Last-Commit-Id, X-Gitlab-Size",
     };
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
     origins.push(request.frame().url());
@@ -222,6 +235,69 @@ test("an S3 bucket, a large file, and a conflict set aside", async ({ context, b
   await expect(phone.locator("#notes")).toHaveText("by the phone");
   for (const page of [pc, phone]) expect(problems.get(page)).toEqual([]);
   await other.close();
+});
+
+for (const [name, kind, make, fields] of [
+  ["GitLab", "gitlab", fakeGitlab, { Address: "https://gitlab.com", Token: "Access token" }],
+  ["Codeberg", "gitea", fakeGitea, { Address: "https://codeberg.org", Token: "Access token" }],
+  ["WebDAV", "webdav", fakeWebdav, { Address: "", Token: "Password" }],
+] as const)
+  test(`two devices through ${name}, set up by hand on the first`, async ({ context, browser }) => {
+    const storage = make();
+    const { target } = storage as { target: Record<string, string> };
+    const origins: string[] = [];
+    await serve(context, storage, origins);
+    const page = await open(context);
+    await add(page, "one");
+    await page.evaluate(() =>
+      notes.put({ id: "big", text: "large", file: new Blob(["x".repeat(70_000)]) }),
+    );
+    await page.locator(`#kind-${kind}`).check();
+    await expect(page.getByLabel("Address")).toHaveValue(fields.Address);
+    await page.getByLabel("Address").fill(target.url as string);
+    if (kind === "webdav") await page.getByLabel("User name").fill(target.username as string);
+    else await page.getByLabel("Private repository").fill(target.repo as string);
+    await page.getByLabel(fields.Token).fill((target.token ?? target.password) as string);
+    await page.getByRole("button", { name: "Save and sync" }).click();
+    await connected(page);
+    await expect(page.getByRole("alert")).toHaveText("");
+
+    const other = await browser.newContext();
+    await serve(other, storage, origins);
+    const second = await open(other);
+    await useCode(second, await setupCode(page));
+    await connected(second);
+    await expect(second.locator("#notes")).toContainText("large (70000 bytes)");
+    await add(second, "two");
+    await syncNow(second);
+    await syncNow(page);
+    await expect(page.locator("#notes")).toContainText("two");
+    // The page itself never calls the storage.
+    expect(origins.length).toBeGreaterThan(0);
+    expect(origins.filter((url) => !url.endsWith("/localkeep.html"))).toEqual([]);
+    for (const p of [page, second]) expect(problems.get(p)).toEqual([]);
+    await other.close();
+  });
+
+test("what is typed in the panel is no shortcut of the app", async ({ context }) => {
+  const page = await open(context);
+  await page.evaluate(() => {
+    const typed: string[] = [];
+    Object.assign(globalThis, { typed });
+    for (const type of ["keydown", "keyup", "keypress"])
+      window.addEventListener(type, (event) => typed.push((event as KeyboardEvent).key));
+  });
+  await page.getByLabel("Private repository").click();
+  await page.keyboard.type("me/data1");
+  await page.locator("#save").focus();
+  await page.keyboard.press("s");
+  await expect(page.getByLabel("Private repository")).toHaveValue("me/data1");
+  const seen = () => page.evaluate(() => (globalThis as unknown as { typed: string[] }).typed);
+  expect(await seen()).toEqual([]);
+  // The app closes its dialog, and keeps the focus in it.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Shift+Tab");
+  expect(await seen()).toEqual(expect.arrayContaining(["Escape", "Tab"]));
 });
 
 test("a file changed while a sync downloads another version of it is not replaced", async ({
@@ -773,6 +849,7 @@ test("a device that is suddenly empty asks before it empties the others", async 
   await page.evaluate(() => notes.clear());
   await page.getByRole("button", { name: "Sync now" }).click();
   await expect(page.getByText(/This device has no data left/)).toBeVisible();
+  await expect(page.getByText(/^For example: (one, two|two, one)$/)).toBeVisible();
   await expect(page.locator("#notes li")).toHaveCount(0);
   await page.getByRole("button", { name: "Bring everything back" }).click();
   await expect(page.locator("#notes li")).toHaveCount(2);
@@ -988,8 +1065,12 @@ for (const lang of ["en", "fr"] as const)
       delete storage.before;
       await page.locator("#give-up").click();
       await expect(page.locator("#unfinished")).toHaveCount(0);
-      await page.locator("#kind-s3").check();
-      await check("s3");
+      for (const kind of ["gitlab", "gitea", "s3", "webdav"]) {
+        await page.locator(`#kind-${kind}`).check();
+        await page.locator("#save").click();
+        await expect(page.locator(".wrong").first()).toBeVisible();
+        await check(kind);
+      }
       await page.locator("#kind-github").check();
       await page.locator("#repo").fill("me/data");
       await page.locator("#token").fill("T");

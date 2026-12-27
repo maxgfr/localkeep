@@ -19,7 +19,8 @@ import type { WebdavTarget } from "./types.js";
 
 /**
  * Nextcloud, ownCloud, a NAS, or any WebDAV server that keeps to `If-Match`, which `check` tries. They compare, then
- * write: of two devices in the same instant, one may still write over the other. The sync sees that the file does not go
+ * write, and some tell versions apart by the second only: of two devices in the same instant, one may still write over
+ * the other. The sync sees that the file does not go
  * on from the one it wrote, and joins both: what was deleted may come back, nothing is lost.
  */
 export function webdavRemote(t: WebdavTarget, app: string, net: Net): Remote {

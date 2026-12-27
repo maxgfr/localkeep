@@ -142,10 +142,13 @@ interface Probe {
   drop(): Promise<void>;
 }
 
-/** Some storages ignore the condition without a word; others never recognise the version they gave. */
+/**
+ * Some storages ignore the condition without a word; others never recognise the version they gave. Each try has a length
+ * of its own: Nextcloud makes its version from the second and the size, and the same ones twice are no change to it.
+ */
 export async function proveConditions(probe: Probe, rest: Net["rest"]): Promise<void> {
-  const accepts = (text: string, version: string | undefined) =>
-    probe.put(utf8(text), version).then(
+  const accepts = (size: number, version: string | undefined) =>
+    probe.put(utf8("0".repeat(size)), version).then(
       () => true,
       (error) => {
         if (error instanceof KeepError && error.code === "conflict") return false;
@@ -154,16 +157,16 @@ export async function proveConditions(probe: Probe, rest: Net["rest"]): Promise<
     );
   const unsafe = () => new KeepError("unsafe");
   try {
-    if (!(await accepts("1", undefined))) throw unsafe();
-    if (await accepts("2", undefined)) throw unsafe();
+    if (!(await accepts(1, undefined))) throw unsafe();
+    if (await accepts(2, undefined)) throw unsafe();
     // The version it gives must be one it takes back; one failure may only be of a moment.
     for (let i = 0; ; i++) {
       const file = await probe.get();
       if (i === RETRIES) throw unsafe();
-      if (file && (await accepts("3", '"another-version"'))) throw unsafe();
-      if (file && (await accepts("4", file.version))) {
+      if (file && (await accepts(3, '"another-version"'))) throw unsafe();
+      if (file && (await accepts(4, file.version))) {
         // And no longer be good once the file has changed.
-        if (await accepts("5", file.version)) throw unsafe();
+        if (await accepts(5, file.version)) throw unsafe();
         return;
       }
       await rest(REST_MS);

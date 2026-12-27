@@ -1,7 +1,7 @@
 {
   "name": "localkeep",
-  "version": "1.0.0",
-  "description": "Backup and sync for local-first web apps: an app's IndexedDB or localStorage data kept end-to-end encrypted on storage the user owns (a private GitHub repository, any S3-compatible bucket) or in a file, merged record by record between devices",
+  "version": "1.1.0",
+  "description": "Backup and sync for local-first web apps: an app's IndexedDB or localStorage data kept end-to-end encrypted on storage the user owns (GitHub, GitLab, Codeberg, Gitea, S3, WebDAV) or in a file, merged record by record between devices",
   "author": "maxgfr",
   "license": "MIT",
   "type": "module",
@@ -38,7 +38,7 @@
   "bugs": {
     "url": "https://github.com/maxgfr/localkeep/issues"
   },
-  "homepage": "https://github.com/maxgfr/localkeep#readme",
+  "homepage": "https://localkeep.maxgfr.fr/",
   "files": [
     "build",
     "dist"
@@ -55,7 +55,13 @@
     "localstorage",
     "end-to-end-encryption",
     "github",
+    "gitlab",
+    "codeberg",
+    "forgejo",
+    "gitea",
     "s3",
+    "webdav",
+    "nextcloud",
     "web-component"
   ],
   "scripts": {

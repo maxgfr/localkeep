@@ -1063,9 +1063,18 @@ function deletions(
   theirs: MainFile | undefined,
 ): { question: Question; plan: Plan } {
   const [here, there] = [remove.length, gone.length];
-  const labels = (here > 0 ? remove : gone)
-    .slice(0, 5)
-    .map((key) => (local.values.has(key) ? labelOf(ctx.adapter, key, local.values.get(key)) : key));
+  const labelled = (key: string) => {
+    if (local.values.has(key)) return labelOf(ctx.adapter, key, local.values.get(key));
+    // Gone from here: the storage's version has its name, unless it holds large contents, not worth a download.
+    const tree = theirs?.records.get(key)?.tree;
+    if (tree === undefined || refsOf(tree).size > 0) return key;
+    return labelOf(
+      ctx.adapter,
+      key,
+      decode(tree, () => new Uint8Array()),
+    );
+  };
+  const labels = (here > 0 ? remove : gone).slice(0, 5).map(labelled);
   const of = (keys: string[], side: Side | undefined) =>
     new Map(keys.map((key) => [key, side?.get(key)?.hash ?? ""]));
   return {

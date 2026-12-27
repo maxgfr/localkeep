@@ -292,6 +292,12 @@ describe("storages", () => {
     ).rejects.toMatchObject({ code: "not-found" });
   });
 
+  it("WebDAV: the check passes where only the size tells two versions apart, as on Nextcloud", async () => {
+    const s = fakeWebdav({ bySize: true });
+    await remoteOf(s).check();
+    expect(s.files.size).toBe(0);
+  });
+
   it("follows nobody elsewhere, and says that the address changed", async () => {
     // As a browser shows it, and as others do.
     const opaque = Object.defineProperties(new Response(null), {

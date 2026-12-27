@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Fetch } from "../remote.js";
 import type { TargetInput } from "../types.js";
 
@@ -148,7 +149,7 @@ export function fakeS3({ loose = false } = {}): FakeStorage {
 }
 
 const hashOf = (name: "sha1" | "sha256", ...parts: (string | Uint8Array)[]) => {
-  const hash = new Bun.CryptoHasher(name);
+  const hash = createHash(name);
   for (const part of parts) hash.update(part as string);
   return hash.digest("hex");
 };
@@ -293,8 +294,11 @@ const committed = ({ method, path, body }: Received) => {
   return { method: "PUT", path: `/${actions[0].file_path}` };
 };
 
-/** `loose`: ignores the version it is told to replace. A folder must be made before a file goes in it. */
-export function fakeWebdav({ loose = false } = {}): FakeStorage {
+/**
+ * `loose`: ignores the version it is told to replace. `bySize`: tells versions apart by the size only, as Nextcloud does
+ * within a second. A folder must be made before a file goes in it.
+ */
+export function fakeWebdav({ loose = false, bySize = false } = {}): FakeStorage {
   const root = "/dav/files/me";
   const folders = new Set([""]);
   const target: TargetInput = {
@@ -315,7 +319,8 @@ export function fakeWebdav({ loose = false } = {}): FakeStorage {
       return new Response("", { status: 201 });
     }
     if (r.method === "PUT" && !folders.has(above(path))) return new Response("", { status: 409 });
-    return conditional(s, path, r, next, loose, new Response("", { status: 404 }));
+    const version = bySize ? () => `s${r.body.length}` : next;
+    return conditional(s, path, r, version, loose, new Response("", { status: 404 }));
   });
 }
 

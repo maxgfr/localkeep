@@ -257,6 +257,23 @@ describe("never losing data", () => {
     }
   });
 
+  it("names the records that are gone from here by the storage's version of them", async () => {
+    const s = fakeGithub();
+    const label = (_: string, value: unknown) => (value as { title: string }).title;
+    const d = device(s.fetch, { label });
+    set(d, {
+      "n/1": { title: "Bread" },
+      "n/2": { title: "Milk" },
+      "n/3": { title: "", b: big(1) },
+    });
+    await link(d, s);
+    d.data.clear();
+    s.calls.length = 0;
+    expect(await d.keep.sync()).toMatchObject({ question: { labels: ["Bread", "Milk", "n/3"] } });
+    // A name is not worth a download.
+    expect(s.calls.filter((call) => call.path.includes(".parts/"))).toEqual([]);
+  });
+
   it("asks before removing more than a third, of either side", async () => {
     const s = fakeGithub();
     const [a, b] = [device(s.fetch), device(s.fetch)];

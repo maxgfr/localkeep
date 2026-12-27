@@ -45,8 +45,12 @@ bun run release:files
 - `src/merge.ts` - the three-way decision, `src/merge-json.ts` - inside a value
 - `src/codec.ts` - values to canonical JSON and back, exactly; `src/file.ts` + `src/seal.ts` - format of the files, pqbox
   loaded on first use. A format change needs a new version byte, and older files must stay readable
-- `src/remote.ts` - GitHub and S3 (its own SigV4): five operations, writes always conditional, nothing deleted, no
-  redirect followed; `src/target.ts` - settings, setup code. A new storage is a new `kind`, never a new field that changes
+- `src/remote.ts` - what a storage must do, five operations, with GitHub and S3 (its own SigV4); `src/forges.ts` - GitLab,
+  Gitea and Forgejo; `src/webdav.ts`; `src/net.ts` - one request, what its refusals mean, and the check of conditional
+  writes. Writes always conditional, nothing deleted, no redirect followed. GitLab compares the version, then commits:
+  the empty file `<app>.parts/turn-<blob>`, taken by the commit that replaces that blob, is what makes only one win.
+  WebDAV has no such thing: two devices in the same instant may both be told that they wrote, and the engine joins them.
+  `src/target.ts` - settings, setup code. A new storage is a new `kind`, never a new field that changes
   what a known one means: an older version ignores the field, and would send the credentials to the wrong place. Of a kind it
   does not know, it says so (`kind`), and leaves the settings and the data as they are
 - `src/device.ts` - the package's own IndexedDB (`localkeep:<app>`); with `atRest`, all of it goes through
@@ -62,6 +66,8 @@ bun run release:files
 - In the file: `wanted`, contents a device could not read, for whoever has them to send again; `parts`, the name of every
   large file ever used. Nothing deletes any, on purpose: no device can know that no other needs it. One used again is
   read first: it may be gone
+- `storages/real.test.ts`, `scripts/storage.sh <server>` - the same promises kept by real servers, in containers;
+  `storages.yml` runs them all, every week too. A server that answers otherwise than its fake: the fake is wrong first
 - Tests: `bun run test` (fake storages in `src/__tests__/fakes.ts`), `bun run site && bun run test:e2e` (Chromium,
   Firefox and WebKit, 2 workers). `losses.test.ts` has each way to lose data that was ever found; `converge.test.ts`
   runs random histories on three devices of two tabs with every fault at every step. After any change to the engine, run

@@ -88,6 +88,14 @@ function h<K extends keyof HTMLElementTagNameMap>(
   return element;
 }
 
+/**
+ * Outside of here, a key typed in a field seems to come from the panel itself: an app that leaves fields alone would take
+ * it for one of its shortcuts. Only those that close a dialog or go round it are for the app.
+ */
+const keepKeys = (event: Event) => {
+  if (!["Escape", "Tab"].includes((event as KeyboardEvent).key)) event.stopPropagation();
+};
+
 type Said = [key: keyof Messages, values?: Record<string, string | number>];
 
 const Base = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
@@ -154,6 +162,8 @@ export class LocalkeepPanel extends Base {
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(STYLE);
       this.#root.adoptedStyleSheets = [sheet];
+      for (const type of ["keydown", "keypress", "keyup"])
+        this.#root.addEventListener(type, keepKeys);
     }
     this.#connect();
   }

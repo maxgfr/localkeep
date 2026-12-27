@@ -3,8 +3,8 @@
 **[Presentation and live demo](https://localkeep.maxgfr.fr/)**
 
 Backup and sync for web apps that keep everything in the browser. The user's IndexedDB or localStorage data goes,
-encrypted on the device, to a storage **they** own: a private GitHub repository, any S3-compatible bucket, or a file.
-Off by default, no server of ours.
+encrypted on the device, to a storage **they** own: a private repository on GitHub, GitLab, Codeberg, Gitea or Forgejo,
+any S3-compatible bucket, a WebDAV folder (Nextcloud, a NAS), or a file. Off by default, no server of ours.
 
 - Devices merge record by record from the version both started from: no `updatedAt`, no tombstones needed.
 - Nothing is lost in silence: a version that loses a conflict is set aside, what a sync replaces is kept as a safety
@@ -14,12 +14,12 @@ Off by default, no server of ours.
 
 ## Install
 
-Every [release](https://github.com/maxgfr/localkeep/releases) holds the package, the same file as on npm, and a build for
-pages without a bundler:
-
 ```bash
-npm install https://github.com/maxgfr/localkeep/releases/download/v1.0.0/localkeep.tgz
+npm install localkeep
 ```
+
+Every [release](https://github.com/maxgfr/localkeep/releases) holds the same package, and a build for pages without a
+bundler:
 
 ```html
 <!-- or localkeep.min.js and localkeep-pqbox.min.js, side by side -->
@@ -100,6 +100,8 @@ await sync.forget(); // before "erase everything": the settings, the keys and th
 // even while another tab holds the database; it rejects when some are left
 ```
 
+Call `forget()` whether sync is on or not: safety copies outlive `disconnect()`, and hold what the user is erasing.
+
 When another tab sets sync up, the module is loaded here too, and what is typed here is sent.
 
 ## What it does when things go wrong
@@ -149,6 +151,19 @@ large files of a version set aside are on the storage only: they cannot come bac
 
 Safety copies are in this browser only: 20, up to 100 when they are less than a week old.
 
+## Service workers
+
+Most of localkeep's weight is the encryption (350 KB compressed). A service worker that keeps the whole app would download
+it for everyone. `localkeepCourier()` names that file `pqbox-<hash>.js`, so that it can be left out until it is used. With
+vite-plugin-pwa:
+
+```ts
+workbox: {
+  globIgnores: ["**/pqbox-*.js"],
+  runtimeCaching: [{ urlPattern: /\/pqbox-[\w-]+\.js$/, handler: "CacheFirst", options: { cacheName: "pqbox" } }],
+}
+```
+
 ## Browsers
 
 Syncing needs the [Web Locks](https://developer.mozilla.org/docs/Web/API/Web_Locks_API) (every browser since 2022, on
@@ -157,6 +172,8 @@ and safety copies work all the same.
 
 The panel's colours follow the system, or `theme`, and take the app's with `--lk-accent`, `--lk-on-accent`, `--lk-bg`,
 `--lk-fg`, `--lk-muted`, `--lk-line`, `--lk-danger`, `--lk-radius` and `--lk-font`.
+
+Keys typed in the panel stay in it, but for Escape and Tab: the shortcuts of the app do not see them.
 
 ## Content Security Policy
 
@@ -201,14 +218,30 @@ The encryption is WebAssembly ([pqbox](https://github.com/maxgfr/pqbox)): the pa
 
 ## Storages
 
-|        | Needs                                                                                      | Limits (a file / in all) |
-| ------ | ------------------------------------------------------------------------------------------ | ------------------------ |
-| GitHub | a **private** repository, a fine-grained token with _Contents: read and write_ on it alone | 20 MB / 500 MB           |
-| S3     | a bucket that supports conditional writes (checked at setup), its CORS settings            | 100 MB / 5 GB            |
+|                          | Needs                                                                                                       | Limits (a file / in all) |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------ |
+| GitHub                   | a **private** repository, a fine-grained token with _Contents: read and write_ on it alone                  | 20 MB / 500 MB           |
+| GitLab                   | a **private** project on gitlab.com or your own server, a token with the `api` scope                        | 20 MB / 500 MB           |
+| Codeberg, Forgejo, Gitea | a **private** repository, a token with _repository: read and write_, limited to it where the site offers it | 20 MB / 500 MB           |
+| S3                       | a bucket that supports conditional writes (checked at setup), its CORS settings                             | 100 MB / 5 GB            |
+| WebDAV                   | an existing folder, on a server that keeps to `If-Match` (checked at setup) and lets the site in (CORS)     | 100 MB / 5 GB            |
+
+Every week and at each change of theirs, CI runs them against real servers: GitLab, Gitea, Forgejo, RustFS and Versity for
+S3, Nextcloud and Apache for WebDAV.
 
 At setup, conditional writes are tried on a small `probe-…` file in the app's own folder, deleted at once: a storage that
 ignores them is refused before anything of the app is there. What is over a limit stays on the device and is listed by
-name in the panel. S3 CORS settings:
+name in the panel.
+
+**The site must be let in (CORS).** GitHub, GitLab (your own too) and Codeberg do it already. The others are told to:
+
+- **WebDAV**: allow the site's origin, the `GET`, `PUT`, `DELETE` and `MKCOL` methods, the `Authorization`,
+  `Content-Type`, `If-Match` and `If-None-Match` headers, answer `OPTIONS` without a password, and expose `ETag`. On
+  Nextcloud, the [WebAppPassword](https://apps.nextcloud.com/apps/webapppassword) app does all of it for the origins it is
+  given.
+- **Your own Gitea or Forgejo**: in `app.ini`, `[cors]` with `ENABLED = true`, `ALLOW_DOMAIN` set to the site, and
+  `HEADERS = Content-Type,Authorization`.
+- **S3**: the settings of the bucket:
 
 ```json
 [
@@ -220,6 +253,11 @@ name in the panel. S3 CORS settings:
   }
 ]
 ```
+
+**WebDAV servers compare the version, then write**, and some tell versions apart by the second only: of two devices that
+sync in the same instant, one may write over the other. The next sync sees it, since the file does not go on from the one
+it wrote, and joins both. Nothing is lost, but what was deleted in that instant may come back. All the others replace a
+file only if nobody else did.
 
 ## License
 
