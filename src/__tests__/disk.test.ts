@@ -7,7 +7,16 @@ import { openRemote } from "../remote.js";
 import { openFile } from "../seal.js";
 import { parseTarget, readSetupCode, targetId } from "../target.js";
 import type { Adapter, SyncResult } from "../types.js";
-import { device, memoryAdapter, pass, plain, type TestDevice } from "./devices.js";
+import {
+  connect,
+  device,
+  locks,
+  memoryAdapter,
+  pass,
+  plain,
+  rows,
+  type TestDevice,
+} from "./devices.js";
 
 const error = (name: string) => new DOMException(name, name);
 type Dir = Map<string, Dir | { bytes: Uint8Array }>;
@@ -66,6 +75,7 @@ class FakeFolder {
           close: async () => {
             await this.#touch(`close ${name}`);
             this.dir.set(name, { bytes });
+            await this.#touch(`closed ${name}`);
           },
           abort: async () => {},
         };
@@ -221,12 +231,16 @@ describe("a folder of the device", () => {
       );
     type Copy = { d: TestDevice; folder: FakeFolder };
     /** Devices that are up to date, each with its own copy of the folder. */
-    const several = async (count: number, first: Record<string, unknown>) => {
+    const several = async (
+      count: number,
+      first: Record<string, unknown>,
+      adapter: Partial<Adapter> = { merge },
+    ) => {
       const all: Copy[] = [];
       for (let i = 0; i < count; i++) {
         const [one] = all;
         const folder = new FakeFolder("Drive", one && structuredClone(one.folder.dir));
-        const d = device(nothing, { merge }, { folders: chosen() });
+        const d = device(nothing, adapter, { folders: chosen() });
         if (one) await ok(d.keep.useSetupCode(await one.d.keep.setupCode(), real(folder)));
         else {
           for (const [key, value] of Object.entries(first)) d.data.set(key, value);
@@ -311,20 +325,26 @@ describe("a folder of the device", () => {
       expect([kept, n(a.d.data.get("n/1"))].sort()).toEqual([1011, 51]);
     });
 
-    it("an older file that the user put back stays, whoever finds it first", async () => {
+    it("an older file that comes back undoes nothing, whoever finds it first", async () => {
       const [a, b] = await several(2, { "n/1": { n: 10 }, "n/2": { n: 2 } });
       const before = fileOf(a.folder).bytes;
       a.d.data.delete("n/2");
+      add(a);
       await sync(a);
       await bring(a, b);
       a.d.data.set("n/3", { n: 3 });
       await sync(a);
       await bring(a, b);
-      fileOf(b.folder).bytes = before;
-      await sync(b);
-      expect(Object.keys(plain(b.d.data))).toEqual(["n/1", "n/2", "n/3"]);
+      for (const one of [b, a]) {
+        fileOf(one.folder).bytes = before;
+        await sync(one);
+        expect(plain(one.d.data)).toEqual({ "n/1": { n: 11 }, "n/3": { n: 3 } });
+        expect(one.d.keep.state.aside).toEqual([]);
+        expect(fileOf(one.folder).bytes).not.toEqual(before);
+      }
       await bring(b, a);
-      expect(Object.keys(plain(a.d.data))).toEqual(["n/1", "n/2", "n/3"]);
+      await bring(a, b);
+      expect(a.d.data).toEqual(b.d.data);
     });
 
     it("a file that came before its large content does not tell what was changed since", async () => {
@@ -370,45 +390,6 @@ describe("a folder of the device", () => {
       for (const { d } of [a, b, c]) expect(d.data.get("n/1")).toEqual({ n: 13 });
     });
 
-    it("what came back with an older file is not deleted by who had not seen it", async () => {
-      for (const seen of [false, true]) {
-        const [a, b] = await several(2, { "n/1": { n: 1 }, "n/2": { n: 2 } });
-        const before = fileOf(a.folder).bytes;
-        a.d.data.delete("n/2");
-        await sync(a);
-        if (seen) await bring(a, b);
-        else {
-          b.d.data.set("n/5", { n: 5 });
-          await sync(b);
-        }
-        // Nothing of it is to be written: only this device's data changes.
-        fileOf(a.folder).bytes = before;
-        await sync(a);
-        expect(a.d.data.has("n/2")).toBe(true);
-        a.d.data.set("n/4", { n: 4 });
-        await sync(a);
-        await bring(a, b);
-        await bring(b, a);
-        for (const { d } of [a, b]) expect([seen, d.data.has("n/2")]).toEqual([seen, true]);
-      }
-    });
-
-    it("nor by a version from before that it receives afterwards", async () => {
-      const [a, b] = await several(2, { "n/1": { n: 1 }, "n/2": { n: 2 } });
-      const before = fileOf(a.folder).bytes;
-      b.d.data.delete("n/2");
-      await sync(b);
-      a.d.data.set("n/3", { n: 3 });
-      await sync(a);
-      fileOf(a.folder).bytes = before;
-      await sync(a);
-      a.d.data.set("n/4", { n: 4 });
-      await sync(a);
-      await bring(b, a);
-      await bring(a, b);
-      for (const { d } of [a, b]) expect(d.data.has("n/2")).toBe(true);
-    });
-
     const partsOf = (one: Copy) =>
       (one.folder.dir.get("localkeep") as Dir).get("tick.parts") as Dir | undefined;
     /** The large contents come after the file, when the program gets to them. */
@@ -426,6 +407,114 @@ describe("a folder of the device", () => {
         one.folder.before = () => {};
       };
     };
+
+    it("a record the user deletes too, when the page closed before it did, tells nothing of the others", async () => {
+      const [a, b] = await several(2, { "n/1": { n: 10 }, "n/2": { n: 2 } });
+      add(a);
+      a.d.data.delete("n/2");
+      await sync(a);
+      fileOf(b.folder).bytes = fileOf(a.folder).bytes;
+      await closeAt(b, "apply", { atomic: true });
+      b.d.data.delete("n/2");
+      b.d.keep = b.d.open({ adapter: memoryAdapter(b.d.data, { merge, atomic: true }) });
+      await sync(b);
+      await bring(b, a);
+      for (const { d } of [a, b]) expect(plain(d.data)).toEqual({ "n/1": { n: 11 } });
+    });
+
+    type Moment = "apply" | "applied" | "write tick.lk" | "closed tick.lk";
+    /** The page closes in the middle of a sync, if it gets there. */
+    const closeAt = async (one: Copy, moment: Moment, more: Partial<Adapter> = {}) => {
+      const never = new Promise<never>(() => {});
+      let closed = () => {};
+      const closing = new Promise<void>((resolve) => {
+        closed = resolve;
+      });
+      const at = (what: string): undefined | Promise<never> => {
+        if (what !== moment) return;
+        closed();
+        return never;
+      };
+      const own = memoryAdapter(one.d.data, { merge, ...more });
+      const apply: Adapter["apply"] = async (changes) => {
+        await at("apply");
+        const written = await own.apply(changes);
+        if (written !== false) await at("applied");
+        return written;
+      };
+      one.folder.before = at;
+      const page = one.d.open({ adapter: { ...own, apply } }, { locks: locks() });
+      await Promise.race([closing, page.sync()]);
+      one.folder.before = () => {};
+    };
+
+    it("a page that closed in the middle loses nothing, and counts nothing twice", async () => {
+      for (const moment of ["apply", "applied", "write tick.lk", "closed tick.lk"] as const)
+        for (const edit of [false, true])
+          for (const atomic of [false, true]) {
+            const [a, b, c] = await several(3, { "n/1": { n: 10 }, "n/2": { n: 2 } });
+            add(a);
+            a.d.data.set("n/3", { n: 3 });
+            a.d.data.delete("n/2");
+            await sync(a);
+            add(b, 2);
+            await sync(b);
+            fileOf(b.folder).bytes = fileOf(a.folder).bytes;
+            await closeAt(b, moment, { atomic });
+            if (edit) add(b, 100);
+            await sync(b);
+            await bring(a, c);
+            add(c, 1000);
+            await sync(c);
+            for (const [from, to] of [
+              [b, c],
+              [c, a],
+              [a, b],
+              [b, c],
+            ] as const)
+              await bring(from, to);
+            for (const { d } of [a, b, c]) {
+              const total = n(d.data.get("n/1"));
+              const what = [moment, edit, atomic];
+              const all = edit ? 1113 : 1013;
+              expect([...what, total <= all]).toEqual([...what, true]);
+              expect([...what, total === all || d.keep.state.aside.length > 0]).toEqual([
+                ...what,
+                true,
+              ]);
+              expect([...what, [...d.data.keys()].sort()]).toEqual([...what, ["n/1", "n/3"]]);
+            }
+          }
+    });
+
+    it("what was set aside and put back, or dismissed, on one device does not come back", async () => {
+      const [a, b, c] = await several(3, { "n/1": 0, "n/2": 0 }, {});
+      for (const [i, one] of [a, b].entries()) {
+        one.d.data.set("n/1", `1 from ${i}`);
+        one.d.data.set("n/2", `2 from ${i}`);
+        await sync(one);
+      }
+      await bring(a, b);
+      await bring(b, c);
+      await bring(b, a);
+      const { aside } = a.d.keep.state;
+      expect(aside.map(({ key }) => key).sort()).toEqual(["n/1", "n/2"]);
+      await a.d.keep.dismissAside(aside[0]?.id as string);
+      await a.d.keep.restoreAside(aside[1]?.id as string);
+      await sync(a);
+      // This one still has them, and its file comes last.
+      c.d.data.set("n/3", 3);
+      await sync(c);
+      await bring(c, a);
+      await bring(a, b);
+      await bring(b, c);
+      for (const { d } of [a, b, c]) {
+        // What it took the place of.
+        expect(d.keep.state.aside.map(({ key }) => key)).toEqual([aside[1]?.key as string]);
+        expect(d.keep.state.aside[0]?.id).not.toBe(aside[1]?.id);
+        expect(d.data).toEqual(a.d.data);
+      }
+    });
 
     it("a record whose content had not come is not taken for deleted", async () => {
       const [a, b, c] = await several(3, { "n/1": { n: 1 } });
@@ -505,6 +594,174 @@ describe("a folder of the device", () => {
       expect(total === 17 || c.d.keep.state.aside.length > 0).toBe(true);
     }, 30_000);
 
+    it("nor one that was asked for again, and changed around, before its content came", async () => {
+      const [a, b, c] = await several(3, { "n/1": { n: 1 } });
+      const file = some(7, 70_000);
+      a.d.data.set("n/2", { file });
+      await sync(a);
+      await bring(a, b);
+      await bring(b, a);
+      b.d.data.set("n/3", { n: 3 });
+      await sync(b);
+      await bring(a, b);
+      c.d.data.set("n/4", { n: 4 });
+      await sync(c);
+      await bring(c, b);
+      bringParts(a, b);
+      await sync(b);
+      await bring(b, a);
+      bringParts(a, b);
+      await bring(a, b);
+      bringParts(a, c);
+      await bring(b, c);
+      for (const { d } of [a, b, c]) {
+        expect(plain(d.data)).toEqual({
+          "n/1": { n: 1 },
+          "n/2": { file },
+          "n/3": { n: 3 },
+          "n/4": { n: 4 },
+        });
+        expect(d.keep.state.aside).toEqual([]);
+      }
+    });
+
+    it("files that keep crossing are soon the same, and nobody writes any more", async () => {
+      for (const long of [false, true]) {
+        const [a, b] = await several(2, { "n/1": { n: 10 } });
+        for (let i = 0; long && i < 1_010; i++) {
+          a.d.data.set("n/2", { n: i });
+          await sync(a);
+        }
+        await bring(a, b);
+        add(a);
+        add(b, 2);
+        await sync(a);
+        await sync(b);
+        const seen: Uint8Array[][] = [];
+        for (let i = 0; i < 6; i++) {
+          const files = [fileOf(b.folder).bytes, fileOf(a.folder).bytes];
+          [fileOf(a.folder).bytes, fileOf(b.folder).bytes] = files as [Uint8Array, Uint8Array];
+          await sync(a);
+          await sync(b);
+          seen.push([fileOf(a.folder).bytes, fileOf(b.folder).bytes]);
+        }
+        for (const { d } of [a, b]) expect(d.data.get("n/1")).toEqual({ n: 13 });
+        expect(seen[5]).toEqual([...(seen[4] as Uint8Array[])].reverse());
+        expect(seen[5]).toEqual(seen[3] as Uint8Array[]);
+      }
+    }, 60_000);
+
+    it("a new record moved to another number, and not written, is not lost", async () => {
+      const fork: Adapter["fork"] = (_, value, seed) => [`n/${seed}`, value];
+      for (const [mine, theirs] of [
+        ["from a", "from b"],
+        ["from b", "from a"],
+      ]) {
+        const [a, b, c] = await several(3, { "n/0": "all" }, { fork });
+        a.d.data.set("n/5", 5);
+        await sync(a);
+        await bring(a, c);
+        b.d.data.set("n/1", theirs);
+        await sync(b);
+        a.d.data.set("n/1", mine);
+        fileOf(a.folder).bytes = fileOf(b.folder).bytes;
+        const go = stop(a);
+        await a.d.keep.sync();
+        go();
+        await bring(b, c);
+        await bring(c, a);
+        await bring(a, b);
+        await bring(b, c);
+        for (const { d } of [a, b, c]) {
+          expect([...d.data.values()].map(String).sort()).toEqual(["5", "all", "from a", "from b"]);
+        }
+      }
+    });
+
+    it("what one added to a merge that was not written is not lost to a third device", async () => {
+      const [a, b, c] = await several(3, { "n/1": { n: 10 } });
+      add(a);
+      add(b, 2);
+      b.d.data.set("n/2", { n: 2 });
+      await sync(a);
+      await sync(b);
+      await bring(a, c);
+      add(c, 4);
+      await sync(c);
+      fileOf(a.folder).bytes = fileOf(b.folder).bytes;
+      const go = stop(a);
+      await a.d.keep.sync();
+      go();
+      await bring(c, a);
+      await bring(a, b);
+      await bring(b, c);
+      for (const { d } of [a, b, c]) {
+        const total = n(d.data.get("n/1"));
+        expect(total === 17 || d.keep.state.aside.length > 0).toBe(true);
+        expect(total).toBeLessThan(18);
+        expect(d.data.has("n/2")).toBe(true);
+      }
+    });
+
+    it("nor added twice when a content was late too", async () => {
+      const [a, b, c] = await several(3, { "n/1": { n: 10 } });
+      add(a);
+      a.d.data.set("n/2", { file: some(3, 70_000) });
+      add(b, 2);
+      await sync(a);
+      await sync(b);
+      await bring(a, c);
+      fileOf(a.folder).bytes = fileOf(b.folder).bytes;
+      const go = stop(a);
+      await a.d.keep.sync();
+      go();
+      add(c, 4);
+      await sync(c);
+      await bring(b, c);
+      await bring(c, a);
+      bringParts(a, b);
+      bringParts(a, c);
+      for (const [from, to] of [
+        [a, b],
+        [b, c],
+        [c, a],
+        [a, b],
+      ] as const)
+        await bring(from, to);
+      for (const { d } of [a, b, c]) {
+        const total = n(d.data.get("n/1"));
+        expect(total === 17 || d.keep.state.aside.length > 0).toBe(true);
+        expect(total).toBeLessThan(18);
+        expect(d.data.has("n/2")).toBe(true);
+      }
+    });
+
+    it("a device whose browser was put back to what it was counts under another name", async () => {
+      const [a, b] = await several(2, { "n/1": { n: 10 } });
+      const before = await rows(a.d);
+      const data = new Map(a.d.data);
+      add(a);
+      await sync(a);
+      await bring(a, b);
+      a.d.keep.close();
+      const db = await connect(a.d);
+      const work = db.transaction([...db.objectStoreNames], "readwrite");
+      for (const store of db.objectStoreNames) work.objectStore(store).clear();
+      for (const [store, name, value] of before) work.objectStore(store).put(value, name);
+      await new Promise((resolve) => work.addEventListener("complete", resolve));
+      db.close();
+      a.d.keep = a.d.open();
+      a.d.data.clear();
+      for (const [key, value] of data) a.d.data.set(key, value);
+      a.d.data.set("n/1", { n: 110 });
+      a.d.data.set("n/2", { n: 2 });
+      await sync(a);
+      await bring(a, b);
+      expect(b.d.data).toEqual(a.d.data);
+      const total = n(b.d.data.get("n/1"));
+      expect(total === 111 || b.d.keep.state.aside.length === 1).toBe(true);
+    });
+
     it("a merge that another device made too is not made twice", async () => {
       for (const since of [0, 100]) {
         const [a, b, c] = await several(3, { "n/1": { n: 10 } });
@@ -524,10 +781,8 @@ describe("a folder of the device", () => {
         await bring(b, c);
         expect(n(c.d.data.get("n/1"))).toBe(17);
         await bring(c, a);
-        if (since) {
-          expect([113, 17]).toContain(n(a.d.data.get("n/1")));
-          expect(a.d.keep.state.aside).toHaveLength(1);
-        } else expect([a.d.data, a.d.keep.state.aside]).toEqual([c.d.data, []]);
+        expect([13 + since, 17]).toContain(n(a.d.data.get("n/1")));
+        expect(a.d.keep.state.aside).toHaveLength(1);
       }
     });
 
@@ -548,27 +803,6 @@ describe("a folder of the device", () => {
       await bring(c, a);
       expect(a.d.data.has("n/new")).toBe(true);
       expect(n(a.d.data.get("n/1")) === 113 || a.d.keep.state.aside.length === 1).toBe(true);
-    });
-
-    it("what came back with an older file stays when nothing else was written", async () => {
-      for (const stopped of [false, true]) {
-        const [a, b] = await several(2, { "n/1": { n: 1 }, "n/2": { n: 2 } });
-        const before = fileOf(a.folder).bytes;
-        a.d.data.delete("n/2");
-        await sync(a);
-        await bring(a, b);
-        fileOf(a.folder).bytes = before;
-        const go = stopped ? stop(a) : () => {};
-        await a.d.keep.sync();
-        go();
-        expect(a.d.data.has("n/2")).toBe(true);
-        b.d.data.set("n/3", { n: 3 });
-        await sync(b);
-        await bring(b, a);
-        await bring(a, b);
-        for (const { d } of [a, b])
-          expect(Object.keys(plain(d.data))).toEqual(["n/1", "n/2", "n/3"]);
-      }
     });
 
     it("two new records under one number are two, whoever reads the other's file first", async () => {
@@ -622,8 +856,7 @@ describe("a folder of the device", () => {
       add(b, 2);
       await sync(b);
       await bring(b, a);
-      expect([11, 12]).toContain(n(a.d.data.get("n/1")));
-      expect(a.d.keep.state.aside).toHaveLength(1);
+      expect(n(a.d.data.get("n/1"))).toBe(13);
     });
 
     it("two devices that read each other's file at the same time end up with the same", async () => {
@@ -668,6 +901,13 @@ describe("a folder of the device", () => {
         const total: Record<string, number> = { n: 0 };
         let made = 0;
         const expected = new Set<string>(["n/1"]);
+        const deleted = new Set<string>();
+        /** Those whose page closed in the middle of the last sync. */
+        const cut = new Set<Copy>();
+        const whole = async (one: Copy) => {
+          await sync(one);
+          cut.delete(one);
+        };
         /** Files that the user of every other history may put back. */
         const before: Uint8Array[] = [];
         for (let i = 0; i < 40; i++) {
@@ -687,7 +927,7 @@ describe("a folder of the device", () => {
           } else if (what === 7 && seed % 3 === 0) {
             const other = pick();
             if (one !== other) bringParts(other, one);
-            await sync(one);
+            await whole(one);
           } else if (what === 1) {
             const key = `n/new ${++made}`;
             one.d.data.set(key, { n: 1 });
@@ -697,10 +937,15 @@ describe("a folder of the device", () => {
             if (key) {
               one.d.data.delete(key);
               expected.delete(key);
+              // It may have come just before the page closed: nothing says then that it was there at all.
+              if (!cut.has(one)) deleted.add(key);
             }
           } else if (what === 3) {
             const other = pick();
-            if (!(await isLate(one, other))) await bring(one, other);
+            if (!(await isLate(one, other))) {
+              fileOf(other.folder).bytes = fileOf(one.folder).bytes;
+              await whole(other);
+            }
           } else if (what === 4) {
             // Both read the other's file at once.
             const other = pick();
@@ -708,8 +953,8 @@ describe("a folder of the device", () => {
             const mine = fileOf(one.folder).bytes;
             fileOf(one.folder).bytes = fileOf(other.folder).bytes;
             fileOf(other.folder).bytes = mine;
-            await sync(one);
-            await sync(other);
+            await whole(one);
+            await whole(other);
           } else if (what === 5) {
             // The app has it, and the file could not be written.
             one.folder.before = (what) => {
@@ -717,10 +962,16 @@ describe("a folder of the device", () => {
             };
             await one.d.keep.sync();
             one.folder.before = () => {};
+          } else if (what === 6) {
+            const moments = ["apply", "applied", "write tick.lk", "closed tick.lk"] as const;
+            const other = pick();
+            if (!(await isLate(other, one))) fileOf(one.folder).bytes = fileOf(other.folder).bytes;
+            cut.add(one);
+            await closeAt(one, moments[chance(4)] as Moment, { atomic: seed % 4 < 2 });
           } else if (what === 8) {
             fileOf(one.folder).bytes = before[chance(before.length)] as Uint8Array;
-            await sync(one);
-          } else await sync(one);
+            await whole(one);
+          } else await whole(one);
         }
         for (const one of all) for (const other of all) if (one !== other) bringParts(one, other);
         for (let round = 0; round < 3; round++)
@@ -740,6 +991,8 @@ describe("a folder of the device", () => {
           // Whatever each has taken from the others, nothing is lost, and nothing counts twice.
           for (const key of expected)
             expect([seed, key, d.data.has(key)]).toEqual([seed, key, true]);
+          for (const key of deleted)
+            expect([seed, key, d.data.has(key)]).toEqual([seed, key, false]);
           const counts: Record<string, number> = {};
           for (const value of d.data.values())
             for (const [name, times] of Object.entries(value as Record<string, number>))

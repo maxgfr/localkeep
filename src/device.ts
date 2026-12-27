@@ -3,6 +3,7 @@ import { fromUtf8, hex, utf8 } from "./bytes.js";
 import type { Source, Tree } from "./codec.js";
 import { KeepError } from "./errors.js";
 import type { Question, SafetyCopy, Skipped, Target } from "./types.js";
+import type { Mark } from "./versions.js";
 
 /**
  * What the brick itself remembers in this browser, in a database of its own: the settings (sealed), what was last
@@ -45,15 +46,6 @@ export interface Base {
   hashes: Map<string, string>;
   /** The sealed file itself: gives a merge the version both sides started from. */
   file: Uint8Array | undefined;
-  /** This device wrote it. */
-  own?: boolean;
-  /** Versions of the file that it does not name and that are in the app's data too: another copy of a folder had them. */
-  ahead?: string[];
-  /**
-   * With `ahead`, the records that are not as this file has them: what the app holds, where it comes from those
-   * versions alone. A file that names them all has it too.
-   */
-  merged?: Map<string, string>;
 }
 
 /** A writing whose answer did not come: the base once it has arrived, and the version it was to replace. */
@@ -100,6 +92,21 @@ export interface Journal {
   touched: Map<string, { before?: string; after?: string; base?: string }>;
   /** The app writes all of them or none. */
   whole: boolean;
+}
+
+/** The same, where each record says by itself which changes it holds. */
+export interface Marking {
+  /** Hashes of the app's record before and after, and the version it is then. */
+  touched: Map<string, { before?: string; after?: string; mark: Mark }>;
+  whole: boolean;
+}
+
+/** A version of the file, sealed: what a record was in it may be what two devices went on from. */
+export interface Step {
+  tip: string;
+  file: Uint8Array;
+  /** This device wrote it. */
+  own: boolean;
 }
 
 /** What the user was asked, and has not answered. */

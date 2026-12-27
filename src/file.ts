@@ -3,6 +3,7 @@ import { hashOf, type Parts, readSource, refsOf, type Tree } from "./codec.js";
 import type { Place, StoredAside } from "./device.js";
 import { KeepError } from "./errors.js";
 import type { Side } from "./merge.js";
+import type { Clock, History } from "./versions.js";
 
 /** Binary contents above this go to a file of their own. */
 export const LARGE = 64 * 1024;
@@ -24,6 +25,8 @@ export interface MainFile {
   wanted: Set<string>;
   /** Contents held in the file itself. */
   inline: Parts;
+  /** Where each device has its own copy of the storage. */
+  history?: History;
 }
 
 /** What the JSON part of a file says; lists of pairs, so that no key can be mistaken for something else. */
@@ -38,6 +41,11 @@ interface Written {
   /** Records still in an older shape than `schema`. */
   older: [string, number][];
   inline: [string, number][];
+  history?: {
+    versions: [string, Clock][];
+    deleted: [string, Clock, number][];
+    dropped: [string, number][];
+  };
 }
 
 export const refsOfFile = (file: Pick<MainFile, "records" | "aside">): Set<string> => {
@@ -62,6 +70,15 @@ export async function packFile(file: MainFile): Promise<Bytes> {
       from === undefined ? [] : [[key, from] as [string, number]],
     ),
     inline: inline.map(([hash, { size }]) => [hash, size]),
+    ...(file.history
+      ? {
+          history: {
+            versions: [...file.history.versions],
+            deleted: [...file.history.deleted].map(([key, { clock, at }]) => [key, clock, at]),
+            dropped: [...file.history.dropped],
+          },
+        }
+      : {}),
   };
   const json = utf8(JSON.stringify(written));
   const contents: Uint8Array[] = [];
@@ -105,5 +122,14 @@ export async function unpackFile(packed: Uint8Array, schema: number): Promise<Ma
     parts: new Map(json.parts.map(([hash, name, size]) => [hash, { name, size }])),
     wanted: new Set(json.wanted),
     inline,
+    ...(json.history
+      ? {
+          history: {
+            versions: new Map(json.history.versions),
+            deleted: new Map(json.history.deleted.map(([key, clock, at]) => [key, { clock, at }])),
+            dropped: new Map(json.history.dropped),
+          },
+        }
+      : {}),
   };
 }

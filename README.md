@@ -131,11 +131,15 @@ When another tab sets sync up, the module is loaded here too, and what is typed 
 - **A record changed on two devices**: `merge`, with the version both started from, else the most recent `date`, else
   always the same one of the two. The other version is set aside, in the file, for every device to put back. Past 100,
   those older than 90 days go. A `merge` that adds up (a counter) counts twice what came through two storages, or from
-  one put back to an older version. In a local folder, two devices may write before the program that syncs it has brought
-  one the other's file: whichever it keeps, both are merged from the last version they had in common. When that one is no longer known, one
-  is set aside, and `merge` is not called.
+  one put back to an older version. In a folder of the device, two of them may write before the program that syncs it has
+  brought one the other's file. So each record there says which changes of each device it holds: whichever file the
+  program keeps, what was changed on one side only is taken, and what was changed on both is merged from the version
+  they had in common. When this device no longer has that version (it keeps the last few), one of the two is set aside,
+  and `merge` is not called.
 - **A device was away for more than 1,000 versions, or the storage was put back to an older one**: what was deleted
-  cannot be told from what is new, so nothing is deleted and both sides are joined.
+  cannot be told from what is new, so nothing is deleted and both sides are joined. A folder is different: its file
+  names its last 5,000 deletions, and an older file put there is brought up to date again. To go back to an older state,
+  import a backup file or put a safety copy back.
 - **Too much would go** (at least 5 records and more than a third of either side, or this device is suddenly empty): the
   sync asks. "Remove" covers the records it showed, in these versions, and asks again for any other; "keep" brings back
   all it asked about since the last complete sync, and merges the rest as usual. Without an answer, it asks at each sync,
@@ -269,9 +273,8 @@ chosen on each device. The name of the folder, and what gives access to it, are 
 
 **WebDAV servers compare the version, then write**, and Nextcloud gives one version to all that is written in one second: of two devices that
 sync in the same instant, one may write over the other. The next sync sees it, since the file does not go on from the one
-it wrote, and joins both. Nothing is lost, but what was deleted in that instant may come back. It is the same with a
-folder, when two devices write before the program that syncs it has brought one the other's file. All the others replace a
-file only if nobody else did.
+it wrote, and joins both. Nothing is lost, but what was deleted in that instant may come back. All the others replace a
+file only if nobody else did, except a folder, where each device has its own copy of the file.
 
 ## License
 
