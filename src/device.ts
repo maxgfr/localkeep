@@ -47,6 +47,8 @@ export interface Base {
   file: Uint8Array | undefined;
   /** This device wrote it. */
   own?: boolean;
+  /** Versions of the file that it does not name and that are in the app's data too: another copy of a folder had them. */
+  ahead?: string[];
 }
 
 /** A writing whose answer did not come: the base once it has arrived, and the version it was to replace. */

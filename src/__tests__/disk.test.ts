@@ -7,7 +7,7 @@ import { openRemote } from "../remote.js";
 import { openFile } from "../seal.js";
 import { parseTarget, readSetupCode, targetId } from "../target.js";
 import type { Adapter, SyncResult } from "../types.js";
-import { device, pass, plain, type TestDevice } from "./devices.js";
+import { device, memoryAdapter, pass, plain, type TestDevice } from "./devices.js";
 
 const error = (name: string) => new DOMException(name, name);
 type Dir = Map<string, Dir | { bytes: Uint8Array }>;
@@ -233,7 +233,11 @@ describe("a folder of the device", () => {
       }
       return all as [Copy, Copy, Copy];
     };
-    const sync = ({ d }: Copy) => ok(d.keep.sync());
+    const sync = async ({ d }: Copy) => {
+      const result = await d.keep.sync();
+      // Many at once are to be agreed to.
+      await ok(result.status === "question" ? d.keep.answer("remove") : Promise.resolve(result));
+    };
     /** The program brings `to` the file of `from`, in the place of its own. */
     const bring = (from: Copy, to: Copy) => {
       fileOf(to.folder).bytes = fileOf(from.folder).bytes;
@@ -320,6 +324,142 @@ describe("a folder of the device", () => {
       expect(Object.keys(plain(a.d.data))).toEqual(["n/1", "n/2", "n/3"]);
     });
 
+    it("a file that came before its large content does not tell what was changed since", async () => {
+      const [a, b] = await several(2, { "n/2": { text: "first" }, "n/9": 9 });
+      const file = some(5, 100_000);
+      a.d.data.set("n/2", { text: "second", file });
+      await sync(a);
+      await bring(a, b);
+      expect(b.d.data.get("n/2")).toEqual({ text: "first" });
+      const parts = (one: Copy) =>
+        (one.folder.dir.get("localkeep") as Dir).get("tick.parts") as Dir;
+      for (const [name, part] of parts(a)) parts(b).set(name, part);
+      await sync(b);
+      expect(b.d.data.get("n/2")).toEqual({ text: "second", file });
+      // One goes back to what it was, the other deletes it.
+      a.d.data.set("n/2", { text: "first" });
+      b.d.data.delete("n/2");
+      await sync(a);
+      await sync(b);
+      await bring(a, b);
+      await bring(b, a);
+      for (const { d } of [a, b]) expect(d.data.get("n/2")).toEqual({ text: "first" });
+    });
+
+    it("a merge that could not be written still comes after both", async () => {
+      const [a, b, c] = await several(3, { "n/1": { n: 10 } });
+      add(a);
+      add(b);
+      add(b);
+      await sync(a);
+      await sync(b);
+      await bring(a, c);
+      fileOf(a.folder).bytes = fileOf(b.folder).bytes;
+      a.folder.before = (what) => {
+        if (what === "write tick.lk") throw error("QuotaExceededError");
+      };
+      expect(await a.d.keep.sync()).toMatchObject({ error: { code: "quota" } });
+      expect(a.d.data.get("n/1")).toEqual({ n: 13 });
+      a.folder.before = () => {};
+      await sync(a);
+      await bring(a, c);
+      await bring(c, b);
+      for (const { d } of [a, b, c]) expect(d.data.get("n/1")).toEqual({ n: 13 });
+    });
+
+    it("what came back with an older file is not deleted by who had not seen it", async () => {
+      for (const seen of [false, true]) {
+        const [a, b] = await several(2, { "n/1": { n: 1 }, "n/2": { n: 2 } });
+        const before = fileOf(a.folder).bytes;
+        a.d.data.delete("n/2");
+        await sync(a);
+        if (seen) await bring(a, b);
+        else {
+          b.d.data.set("n/5", { n: 5 });
+          await sync(b);
+        }
+        // Nothing of it is to be written: only this device's data changes.
+        fileOf(a.folder).bytes = before;
+        await sync(a);
+        expect(a.d.data.has("n/2")).toBe(true);
+        a.d.data.set("n/4", { n: 4 });
+        await sync(a);
+        await bring(a, b);
+        await bring(b, a);
+        for (const { d } of [a, b]) expect([seen, d.data.has("n/2")]).toEqual([seen, true]);
+      }
+    });
+
+    it("nor by a version from before that it receives afterwards", async () => {
+      const [a, b] = await several(2, { "n/1": { n: 1 }, "n/2": { n: 2 } });
+      const before = fileOf(a.folder).bytes;
+      b.d.data.delete("n/2");
+      await sync(b);
+      a.d.data.set("n/3", { n: 3 });
+      await sync(a);
+      fileOf(a.folder).bytes = before;
+      await sync(a);
+      a.d.data.set("n/4", { n: 4 });
+      await sync(a);
+      await bring(b, a);
+      await bring(a, b);
+      for (const { d } of [a, b]) expect(d.data.has("n/2")).toBe(true);
+    });
+
+    it("more versions than a file remembers", async () => {
+      const [a, b] = await several(2, { "n/1": { n: 10 } });
+      for (let i = 0; i < 999; i++) {
+        add(a);
+        await sync(a);
+      }
+      add(b, 5000);
+      await sync(b);
+      await bring(b, a);
+      await bring(a, b);
+      const total = n(a.d.data.get("n/1"));
+      expect(total === 6009 || a.d.keep.state.aside.length === 1).toBe(true);
+      expect(b.d.data).toEqual(a.d.data);
+      await bring(b, a);
+      await bring(a, b);
+      expect([n(a.d.data.get("n/1")), n(b.d.data.get("n/1"))]).toEqual([total, total]);
+    }, 30_000);
+
+    it("a version that only a later app can read is no reason to count twice", async () => {
+      const [a, b] = await several(2, { "n/1": { n: 10 } });
+      a.d.data.set("n/1", { n: 11 });
+      const later = a.d.open({ adapter: { ...memoryAdapter(a.d.data, { merge }), schema: 2 } });
+      await ok(later.sync());
+      later.close();
+      add(b, 2);
+      await sync(b);
+      await bring(b, a);
+      expect([11, 12]).toContain(n(a.d.data.get("n/1")));
+      expect(a.d.keep.state.aside).toHaveLength(1);
+    });
+
+    it("two devices that read each other's file at the same time end up with the same", async () => {
+      const [a, b] = await several(2, { "n/1": { n: 10 } });
+      for (const one of [a, b])
+        for (let i = 0; i < 40; i++) {
+          add(one, one === a ? 1 : 100);
+          await sync(one);
+          if (one === a && i === 3) await bring(a, b);
+        }
+      const swap = async () => {
+        const [mine, theirs] = [fileOf(a.folder).bytes, fileOf(b.folder).bytes];
+        fileOf(a.folder).bytes = theirs;
+        fileOf(b.folder).bytes = mine;
+        await sync(a);
+        await sync(b);
+      };
+      for (let i = 0; i < 4; i++) await swap();
+      expect(a.d.data).toEqual(b.d.data);
+      const files = [fileOf(a.folder).bytes, fileOf(b.folder).bytes];
+      await sync(a);
+      await sync(b);
+      expect([fileOf(a.folder).bytes, fileOf(b.folder).bytes]).toEqual(files);
+    });
+
     it("at random", async () => {
       for (let seed = 1; seed <= 40; seed++) {
         let state = seed;
@@ -339,9 +479,12 @@ describe("a folder of the device", () => {
         const total: Record<string, number> = { n: 0 };
         let made = 0;
         const expected = new Set<string>(["n/1"]);
+        /** Files that the user of every other history may put back. */
+        const before: Uint8Array[] = [];
         for (let i = 0; i < 40; i++) {
           const one = pick();
-          const what = chance(6);
+          before.push(fileOf(one.folder).bytes);
+          const what = chance(seed % 2 ? 8 : 9);
           if (what === 0) {
             const name = `by ${++made}`;
             total[name] = 1;
@@ -359,6 +502,25 @@ describe("a folder of the device", () => {
           } else if (what === 3) {
             const other = pick();
             if (!(await isLate(one, other))) await bring(one, other);
+          } else if (what === 4) {
+            // Both read the other's file at once.
+            const other = pick();
+            if ((await isLate(one, other)) || (await isLate(other, one))) continue;
+            const mine = fileOf(one.folder).bytes;
+            fileOf(one.folder).bytes = fileOf(other.folder).bytes;
+            fileOf(other.folder).bytes = mine;
+            await sync(one);
+            await sync(other);
+          } else if (what === 5) {
+            // The app has it, and the file could not be written.
+            one.folder.before = (what) => {
+              if (what === "write tick.lk") throw error("QuotaExceededError");
+            };
+            await one.d.keep.sync();
+            one.folder.before = () => {};
+          } else if (what === 8) {
+            fileOf(one.folder).bytes = before[chance(before.length)] as Uint8Array;
+            await sync(one);
           } else await sync(one);
         }
         for (let round = 0; round < 3; round++)
@@ -367,6 +529,10 @@ describe("a folder of the device", () => {
             await sync(one);
             if (!(await isLate(one, other))) await bring(one, other);
           }
+        // Once all have seen all, nobody writes any more.
+        const files = all.map(({ folder }) => fileOf(folder).bytes);
+        for (const one of all) await sync(one);
+        expect([seed, all.map(({ folder }) => fileOf(folder).bytes)]).toEqual([seed, files]);
         const aside = JSON.stringify((await inside(all[0])).aside);
         for (const { d } of all) {
           expect([seed, plain(d.data)]).toEqual([seed, plain(all[0].d.data)]);
@@ -381,6 +547,29 @@ describe("a folder of the device", () => {
         }
       }
     });
+  });
+
+  it("a setup in a folder that stopped half-way can be finished, or given up", async () => {
+    const from = make();
+    const folder = new FakeFolder("Drive");
+    from.data.set("n/1", 1);
+    await ok(from.keep.configure({ kind: "disk", handle: real(folder) }));
+    const code = await from.keep.setupCode();
+    for (const way of ["finish", "forget"]) {
+      const d = make();
+      d.data.set(`n/${way}`, 2);
+      folder.before = (what) => {
+        if (what === "write tick.lk") throw error("QuotaExceededError");
+      };
+      expect(await d.keep.useSetupCode(code, real(folder))).toMatchObject({
+        error: { code: "quota" },
+      });
+      folder.before = () => {};
+      const { id } = d.keep.state.unfinished as { id: string };
+      if (way === "finish") await ok(d.keep.finishSetup(id));
+      else await d.keep.forgetSetup(id);
+      expect(d.keep.state.unfinished).toBeUndefined();
+    }
   });
 
   it("is written by itself without a network", async () => {

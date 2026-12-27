@@ -210,7 +210,7 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
     const last = setups.find((s) => s.applied) ?? setups[0];
     const about = {
       copies,
-      unfinished: last && { id: last.id, left: !!last.left, ...named(last) },
+      unfinished: last && { ...named(last), id: last.id, left: !!last.left },
       setups: setups.map(({ id }) => id),
       suspended,
     };

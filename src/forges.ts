@@ -1,5 +1,5 @@
 import { type Bytes, b64, concat, digest, fromB64, hex, utf8 } from "./bytes.js";
-import { KeepError } from "./errors.js";
+import { asKeepError, KeepError } from "./errors.js";
 import {
   type Answer,
   type Ask,
@@ -112,7 +112,9 @@ export function giteaRemote(t: GiteaTarget, app: string, net: Net): Remote {
           (found) => found?.version,
           (error) => {
             // Nor does this one tell, be it the conflict of another.
-            throw unsure ? new KeepError("server", String(error), unsure) : error;
+            throw unsure && asKeepError(error).code === "conflict"
+              ? new KeepError("server", String(error), unsure)
+              : error;
           },
         );
         if (now !== version) {
@@ -231,15 +233,17 @@ export function gitlabRemote(t: GitlabTarget, app: string, net: Net): Remote {
         const a = await commit(...actions);
         if (a.ok) return;
         if (a.status !== 400 || denied(a)) throw failure(a);
-        // Before the file: once another device took the turn, the file is no longer this version either.
+        const again = (n: number) => partPath(t, app, `again-${last}-${n}`);
+        // Before the turn, that is before the file: once another device took it, the file is no longer this version either.
+        let n = 1;
+        if (version !== undefined) while (await peek(again(n))) n++;
         const gone = version !== undefined && (await peek(turn(blob).file_path)) === undefined;
         if ((await peek(main)) !== version) throw new KeepError("conflict", "conflict", 400);
         if (i === RETRIES) throw refused(a);
         if (gone) {
-          // Put back by hand, without its turn. Of two devices that make it, git takes one, and never again for this
-          // commit: a call that comes late must not bring back a turn that was taken meanwhile.
-          const once = { ...turn(blob), file_path: partPath(t, app, `again-${last}`) };
-          const made = await commit(turn(blob), once);
+          // Put back by hand, without its turn. Of two devices that make it, git takes one, and each has a
+          // number that serves once: a call that comes late must not bring back a turn that was taken meanwhile.
+          const made = await commit(turn(blob), { ...turn(blob), file_path: again(n) });
           if (!made.ok && made.status !== 400) throw failure(made);
         } else await net.rest(REST_MS);
       }

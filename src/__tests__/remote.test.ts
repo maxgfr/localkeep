@@ -232,6 +232,30 @@ describe("storages", () => {
     expect(turns()).toEqual([`localkeep/tick.parts/turn-${gitName(other)}`]);
   });
 
+  it("GitLab: a turn that is gone a second time is made again too", async () => {
+    const s = fakeGitlab();
+    const remote = remoteOf(s);
+    await remote.write(bytes, undefined);
+    const version = (await remote.read())?.version;
+    const lose = () => {
+      for (const path of s.files.keys()) if (path.includes("turn-")) s.files.delete(path);
+    };
+    for (let times = 0; times < 2; times++) {
+      lose();
+      let commits = 0;
+      // The page closes once the turn is there again.
+      s.before = (method) => {
+        if (method === "PUT" && ++commits > 2) throw new TypeError("closed");
+        return undefined;
+      };
+      await expect(remote.write(other, version)).rejects.toThrow();
+    }
+    lose();
+    delete s.before;
+    await remote.write(other, version);
+    expect((await remote.read())?.bytes).toEqual(other);
+  });
+
   it("GitLab: another app's commit is waited for, a file put back by hand is taken as it is", async () => {
     const s = fakeGitlab();
     const remote = remoteOf(s);
@@ -325,8 +349,15 @@ describe("storages", () => {
       if (method === "PUT") failed = true;
       return failed ? json({}, method === "PUT" ? 500 : 409) : undefined;
     };
-    const lost = await remote.write(other, version).catch((error) => error);
-    expect(lost).toMatchObject({ code: "server", status: 500 });
+    const lost = () => remote.write(other, version).catch((error) => error);
+    expect(await lost()).toMatchObject({ code: "server", status: 500 });
+    // What the user can do something about is said as it is.
+    failed = false;
+    s.before = (method) => {
+      if (method === "PUT") failed = true;
+      return failed ? json({}, method === "PUT" ? 500 : 401) : undefined;
+    };
+    expect(await lost()).toMatchObject({ code: "auth" });
   });
 
   it("Codeberg: a token without the right is told at once", async () => {
