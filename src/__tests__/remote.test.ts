@@ -1,0 +1,387 @@
+import { describe, expect, it } from "bun:test";
+import { b64url, utf8 } from "../bytes.js";
+import { serve } from "../courier-page.js";
+import { type Fetch, openRemote, signS3 } from "../remote.js";
+import { ctx, LABELS } from "../seal.js";
+import {
+  isSafeUrl,
+  nameOf,
+  parseTarget,
+  readSetupCode,
+  targetId,
+  writeSetupCode,
+  wrongFields,
+} from "../target.js";
+import { KEY } from "./devices.js";
+import { type FakeStorage, fakeGithub, fakeS3 } from "./fakes.js";
+
+type Call = {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: unknown;
+  redirect: unknown;
+};
+const answering = (reply: (c: Call) => Response) => {
+  const calls: Call[] = [];
+  const fetch: Fetch = async (url, init) => {
+    const headers = init.headers as Record<string, string>;
+    const { method = "GET", body, redirect } = init;
+    const call = { url, method, headers, body, redirect };
+    calls.push(call);
+    return reply(call);
+  };
+  return { calls, fetch };
+};
+const json = (v: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(v), { status, headers });
+const bytes = new Uint8Array([1, 2, 250]);
+const rest = async () => {};
+const github = parseTarget({ kind: "github", repo: "me/data", token: "T", folder: "my apps" });
+const s3 = parseTarget({
+  kind: "s3",
+  endpoint: "https://s3.example.com/",
+  region: "auto",
+  bucket: "b",
+  accessKeyId: "AK",
+  secretAccessKey: "SK",
+  folder: "it's",
+});
+describe("storages", () => {
+  it("AWS Signature Version 4, on the example of the S3 documentation", async () => {
+    const headers = await signS3({
+      method: "GET",
+      url: "https://examplebucket.s3.amazonaws.com/?lifecycle",
+      region: "us-east-1",
+      accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+      secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+      payload: new Uint8Array(),
+      now: new Date("2013-05-24T00:00:00Z"),
+    });
+    expect(headers.authorization).toBe(
+      "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543",
+    );
+  });
+
+  it("GitHub: a file over 1 MB comes apart, none yet is none, a public repository is refused", async () => {
+    const about = { private: true, permissions: { push: true } };
+    const read = (contents: Response, repo: unknown = about) => {
+      const a = answering((c) =>
+        c.url.endsWith("/repos/me/data")
+          ? json(repo)
+          : c.url.includes("/git/blobs/")
+            ? new Response(bytes)
+            : contents,
+      );
+      return { ...a, file: openRemote(github, "tick", a).read() };
+    };
+    const small = read(json({ type: "file", sha: "s1", encoding: "base64", content: "AQL6\n" }));
+    expect(await small.file).toEqual({ bytes, version: "s1" });
+    expect(small.calls.map((c) => c.url)).toContain(
+      "https://api.github.com/repos/me/data/contents/my%20apps/tick.lk",
+    );
+    expect(small.calls.every((c) => c.headers.authorization === "Bearer T")).toBe(true);
+    const large = read(json({ type: "file", sha: "s2", encoding: "none", content: "" }));
+    expect(await large.file).toEqual({ bytes, version: "s2" });
+    expect(await read(json({}, 404)).file).toBeUndefined();
+    await expect(read(json({}, 404), { private: false }).file).rejects.toMatchObject({
+      code: "public",
+    });
+    await expect(
+      read(json({}, 404), { private: true, permissions: { push: false } }).file,
+    ).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("GitHub: a content waits its turn when another file is written, and is not sent twice", async () => {
+    const answers = [json({}, 409), json({}, 409), json({}, 201)];
+    const a = answering(() => answers.shift() as Response);
+    await openRemote(github, "tick", { ...a, rest }).writePart("ab", bytes);
+    expect(a.calls).toHaveLength(3);
+    const there = answering(() => json({ message: '"sha" wasn\'t supplied.' }, 422));
+    await openRemote(github, "tick", there).writePart("ab", bytes);
+    expect(there.calls).toHaveLength(1);
+    await expect(openRemote(github, "tick", there).write(bytes, undefined)).rejects.toMatchObject({
+      code: "conflict",
+    });
+  });
+
+  it("S3: a write only replaces the version read", async () => {
+    const a = answering((c) =>
+      c.method === "GET" ? new Response(bytes, { headers: { etag: 'W/"e1"' } }) : json({}),
+    );
+    const remote = openRemote(s3, "tick", a);
+    expect(await remote.read()).toEqual({ bytes, version: '"e1"' });
+    await remote.write(bytes, '"e1"');
+    await remote.write(bytes, undefined);
+    expect(a.calls[1]?.headers["if-match"]).toBe('"e1"');
+    expect(a.calls[2]?.headers["if-none-match"]).toBe("*");
+    const plain = answering(() => new Response("x"));
+    await expect(openRemote(s3, "tick", plain).read()).rejects.toMatchObject({
+      code: "no-version",
+    });
+    const missing = answering(() => new Response("<Code>NoSuchBucket</Code>", { status: 404 }));
+    await expect(openRemote(s3, "tick", missing).read()).rejects.toMatchObject({
+      code: "not-found",
+    });
+    expect(missing.calls[0]?.url).toBe("https://s3.example.com/b/it%27s/tick.lk");
+  });
+
+  it("follows nobody elsewhere, and says that the address changed", async () => {
+    // As a browser shows it, and as others do.
+    const opaque = Object.defineProperties(new Response(null), {
+      type: { value: "opaqueredirect" },
+      status: { value: 0 },
+      ok: { value: false },
+    });
+    for (const moved of [opaque, json({ message: "Moved Permanently" }, 301), json({}, 307)])
+      for (const target of [github, s3]) {
+        const a = answering(() => moved);
+        const remote = openRemote(target, "tick", a);
+        for (const run of [
+          () => remote.read(),
+          () => remote.write(bytes, "v"),
+          () => remote.readPart("a"),
+          () => remote.writePart("a", bytes),
+        ])
+          await expect(run()).rejects.toMatchObject({ code: "moved" });
+        expect(a.calls.length).toBeGreaterThan(3);
+        expect(a.calls.every((c) => c.redirect === "manual")).toBe(true);
+      }
+  });
+
+  it("says why it failed", async () => {
+    const limited = { "x-ratelimit-remaining": "0" };
+    for (const [response, code] of [
+      [() => json({}, 401), "auth"],
+      [() => json({}, 403), "forbidden"],
+      [() => json({}, 403, limited), "busy"],
+      [() => json({}, 429), "busy"],
+      [() => json({}, 413), "too-big"],
+      [() => json({}, 507), "quota"],
+      [() => json({}, 500), "server"],
+      [() => json({}, 412), "conflict"],
+    ] as const)
+      for (const target of [github, s3])
+        await expect(
+          openRemote(target, "tick", answering(response)).write(bytes, "v"),
+        ).rejects.toMatchObject({ code });
+    const down: Fetch = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+    for (const [target, code] of [
+      [github, "network"],
+      [s3, "cors"],
+    ] as const)
+      await expect(openRemote(target, "tick", { fetch: down }).read()).rejects.toMatchObject({
+        code,
+      });
+    const control = new AbortController();
+    control.abort();
+    await expect(
+      openRemote(s3, "tick", { ...answering(() => json({})), signal: control.signal }).read(),
+    ).rejects.toMatchObject({ code: "stopped" });
+  });
+});
+
+describe("targets", () => {
+  it("credentials only go to https, or to this device", () => {
+    for (const [url, safe] of [
+      ["https://s3.eu-west-3.amazonaws.com", true],
+      ["http://localhost:9000", true],
+      ["http://127.0.0.1:9000/x", true],
+      ["http://nas.local/x", false],
+      ["http://localhost.evil.example", false],
+      ["https://me:secret@example.com/", false],
+      ["javascript:alert(1)", false],
+      ["nas", false],
+    ] as const)
+      expect(isSafeUrl(url)).toBe(safe);
+  });
+
+  it("what was typed is tidied, what cannot work is named", () => {
+    expect(
+      parseTarget({ kind: "github", repo: " https://github.com/me/data.git ", token: " t " }),
+    ).toEqual({ kind: "github", repo: "me/data", token: "t", folder: "localkeep" });
+    expect(
+      parseTarget({ kind: "github", repo: "me/data", token: "t", folder: "/a/b/" }).folder,
+    ).toBe("a/b");
+    expect(wrongFields({ kind: "github", repo: "data", token: "é" })).toEqual(["repo", "token"]);
+    expect(wrongFields({ kind: "github", repo: "me/..", token: "t" })).toEqual(["repo"]);
+    for (const folder of ["../x", "a/../b", "a//b", ".", "a\\b"])
+      expect(wrongFields({ kind: "github", repo: "me/data", token: "t", folder })).toEqual([
+        "folder",
+      ]);
+    expect(wrongFields({ kind: "s3" })).toEqual([
+      "endpoint",
+      "region",
+      "bucket",
+      "accessKeyId",
+      "secretAccessKey",
+    ]);
+    expect(wrongFields({ ...s3, endpoint: "https://s3.example.com?x=1" })).toEqual(["endpoint"]);
+    expect(wrongFields({ kind: "ftp" })).toEqual(["kind"]);
+    expect(wrongFields(null)).toEqual(["target"]);
+    expect(() => parseTarget({ kind: "github", repo: "x", token: "t" })).toThrow("repo");
+  });
+
+  it("a target has one form: read again, from a setup code too, it is the same", () => {
+    const pieces = [
+      "/",
+      " ",
+      "a",
+      "B b",
+      ".",
+      ".git",
+      "me/data",
+      "\t",
+      "é",
+      "https://",
+      "github.com/",
+      "x.example",
+      ":443",
+      "?",
+      "%20",
+      "\u00a0",
+    ];
+    let seed = 7;
+    const next = () => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed;
+    };
+    const some = () => {
+      let text = "";
+      for (let n = next() % 6; n >= 0; n--) text += pieces[next() % pieces.length];
+      return text;
+    };
+    let read = 0;
+    for (let i = 0; i < 20_000; i++) {
+      const given =
+        i % 2
+          ? {
+              kind: "github",
+              repo: i % 4 === 1 ? `me/${some()}` : some(),
+              token: "t",
+              folder: some(),
+            }
+          : {
+              ...s3,
+              endpoint: `https://x.example${some()}`,
+              secretAccessKey: `a${some()}`,
+              folder: some(),
+            };
+      if (wrongFields(given).length > 0) continue;
+      read++;
+      const once = parseTarget(given);
+      const again = readSetupCode(writeSetupCode(once, KEY)).target;
+      expect(again).toEqual(once);
+      expect(targetId(again)).toBe(targetId(once));
+    }
+    expect(read).toBeGreaterThan(1_000);
+    expect(parseTarget({ ...github, folder: "/ notes /" }).folder).toBe("notes");
+  });
+
+  it("a storage is named without its credentials", () => {
+    expect(targetId(parseTarget({ ...github, repo: "Me/Data" }))).toBe("github:me/data/my apps");
+    expect(targetId(s3)).toBe("s3:https://s3.example.com/b/it's");
+    // What the panel tells storages apart by.
+    expect(nameOf(s3)).toBe("s3.example.com/b/it's");
+    expect(nameOf(github)).toBe("me/data/my apps");
+  });
+
+  it("a setup code gives back the target and the key", () => {
+    for (const target of [github, s3])
+      expect(readSetupCode(writeSetupCode(target, KEY))).toEqual({ target, key: KEY });
+    const other = JSON.stringify({
+      target: { kind: "ftp", url: "https://a.example" },
+      key: KEY,
+    });
+    // From a later version: not a code that was cut.
+    expect(() => readSetupCode(`localkeep1:${b64url(utf8(other))}`)).toThrow("ftp");
+  });
+});
+
+describe("sealed formats", () => {
+  it("names every label <app>/v<N>/<purpose>, once each, and encodes contexts as pqbox does", () => {
+    const labels = Object.values(LABELS);
+    for (const label of labels) expect(label).toMatch(/^localkeep\/v1\/[a-z-]+$/);
+    expect(new Set(labels).size).toBe(labels.length);
+    expect(
+      Buffer.from(ctx("demo/v1/record", new TextEncoder().encode("id-42"))).toString("hex"),
+    ).toBe("64656d6f2f76312f7265636f7264000000000569642d3432");
+  });
+});
+
+describe("the courier page", () => {
+  const start = async (s: FakeStorage) => {
+    const { port1, port2 } = new MessageChannel();
+    const messages: Record<string, unknown>[] = [];
+    let arrived = () => {};
+    port1.onmessage = ({ data }) => {
+      messages.push(data);
+      arrived();
+    };
+    const next = async () => {
+      while (messages.length === 0)
+        await new Promise<void>((resolve) => {
+          arrived = resolve;
+        });
+      return messages.shift() as Record<string, unknown>;
+    };
+    serve(port2, s.fetch);
+    expect(await next()).toEqual({ ready: 1 });
+    let id = 0;
+    const ask = async (op: string, args: unknown[] = [], more: object = {}) => {
+      port1.postMessage({ id: ++id, op, args, app: "tick", target: s.target, ...more });
+      return next();
+    };
+    return { ask, close: () => port1.close() };
+  };
+
+  it("does the operations of a storage, and gives its errors", async () => {
+    const s = fakeS3();
+    const { ask, close } = await start(s);
+    expect(await ask("read")).toEqual({ id: 1, result: undefined });
+    expect(await ask("write", [bytes, undefined])).toMatchObject({ id: 2 });
+    expect(await ask("read")).toMatchObject({ result: { bytes, version: '"v1"' } });
+    expect(await ask("write", [bytes, '"other"'])).toEqual({
+      id: 4,
+      error: { code: "conflict", message: "conflict (412)", status: 412 },
+    });
+    const name = "a".repeat(64);
+    await ask("writePart", [name, bytes]);
+    expect(await ask("readPart", [name])).toMatchObject({ result: bytes });
+    // Conditional writes, tried on a file of its own.
+    expect(await ask("check")).toMatchObject({ result: undefined });
+    expect(s.calls.slice(-3).every(({ path }) => /tick\.parts\/probe-\w+$/.test(path))).toBe(true);
+    expect(s.files.size).toBe(2);
+    // Nothing else can be deleted.
+    for (const [op, args] of [
+      ["remove", ['"v1"']],
+      ["removePart", [name]],
+    ] as const)
+      expect(await ask(op, [...args])).toMatchObject({ error: { code: "courier" } });
+    close();
+  });
+
+  it("refuses anything else, and calls nobody", async () => {
+    const s = fakeGithub();
+    const { ask, close } = await start(s);
+    for (const [op, args, more] of [
+      ["fetch", ["https://evil.example"], {}],
+      ["constructor", [], {}],
+      ["read", ["extra"], {}],
+      ["write", ["text", undefined], {}],
+      ["write", [bytes, 3], {}],
+      ["readPart", ["../../secrets"], {}],
+      ["writePart", ["a".repeat(63), bytes], {}],
+      ["read", [], { app: "../x" }],
+      ["read", [], { target: { ...s3, endpoint: "http://nas.local" } }],
+      ["read", [], { target: undefined }],
+    ] as const)
+      expect(await ask(op, [...args], more)).toMatchObject({
+        error: { code: expect.stringMatching(/^(courier|invalid)$/) },
+      });
+    expect(s.calls).toEqual([]);
+    close();
+  });
+});

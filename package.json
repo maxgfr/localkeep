@@ -1,0 +1,81 @@
+{
+  "name": "localkeep",
+  "version": "1.0.0",
+  "description": "Backup and sync for local-first web apps: an app's IndexedDB or localStorage data kept end-to-end encrypted on storage the user owns (a private GitHub repository, any S3-compatible bucket) or in a file, merged record by record between devices",
+  "author": "maxgfr",
+  "license": "MIT",
+  "type": "module",
+  "main": "./build/index.js",
+  "types": "./build/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./build/index.d.ts",
+      "default": "./build/index.js"
+    },
+    "./panel": {
+      "types": "./build/panel.d.ts",
+      "default": "./build/panel.js"
+    },
+    "./switch": {
+      "types": "./build/switch.d.ts",
+      "default": "./build/switch.js"
+    },
+    "./vite": {
+      "types": "./build/vite.d.ts",
+      "default": "./build/vite.js"
+    },
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
+  "sideEffects": [
+    "./build/panel.js",
+    "./dist/*"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/maxgfr/localkeep.git"
+  },
+  "bugs": {
+    "url": "https://github.com/maxgfr/localkeep/issues"
+  },
+  "homepage": "https://github.com/maxgfr/localkeep#readme",
+  "files": [
+    "build",
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "backup",
+    "sync",
+    "local-first",
+    "offline",
+    "indexeddb",
+    "localstorage",
+    "end-to-end-encryption",
+    "github",
+    "s3",
+    "web-component"
+  ],
+  "scripts": {
+    "build": "rm -rf build dist && tsc && tsc -p tsconfig.node.json && bun scripts/bundle.ts",
+    "test": "bun test src",
+    "test:e2e": "playwright test",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.test.json",
+    "lint": "biome check",
+    "lint:fix": "biome check --write",
+    "release:files": "bun run build && rm -rf release && mkdir release && npm pack --pack-destination release && mv release/localkeep-*.tgz release/localkeep.tgz"
+  },
+  "dependencies": {
+    "pqbox": "^1.4.2"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@biomejs/biome": "^2.6.11",
+    "@playwright/test": "1.66.1",
+    "bun-types": "^1.5.0",
+    "fake-indexeddb": "^6.2.9",
+    "typescript": "^7.1.2"
+  }
+}
