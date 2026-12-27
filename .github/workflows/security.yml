@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   vulnerability-check:
-    uses: maxgfr/package-checker.sh/.github/workflows/reusable-check.yml@31ad93a690754c87d0894189a89c317dbaa13d99 # v1.18.22
+    uses: maxgfr/package-checker.sh/.github/workflows/reusable-check.yml@664f0ee08cf254312aefdbfefa51dec85920f32b # v1.18.37
     with:
       script-version: 593ab2378d3d4ad8e1034ac03167c42b8921c6ed # v1.18.2
       only-lockfiles: true
