@@ -189,6 +189,8 @@ async function readLocal(adapter: Adapter, signal?: AbortSignal): Promise<Local>
 
 /** What goes on around the writing of each place of the app. */
 interface Steps {
+  /** Records that have to be written before any other, in whatever place. */
+  first?: ReadonlyMap<string, unknown>;
   /** The one of this operation, whatever the number of attempts. */
   copy: Copy;
   /** Just before. */
@@ -223,7 +225,7 @@ async function applyTo(
   local: Local,
   put: Records,
   remove: string[],
-  { copy, before, after }: Steps,
+  { first, copy, before, after }: Steps,
 ): Promise<boolean> {
   const { adapter } = ctx;
   const all = [...put.keys(), ...remove];
@@ -231,16 +233,25 @@ async function applyTo(
     new Map(keys.filter((key) => local.values.has(key)).map((key) => [key, local.values.get(key)]));
   await keepCopy(ctx, reason, copy, local, all);
   const places = new Map<string | undefined, string[]>();
+  const early: [place: string | undefined, keys: string[]][] = [];
   for (const key of all) {
     const place = adapter.place?.(key);
     const others = places.get(place);
     if (others) others.push(key);
     else places.set(place, [key]);
   }
+  // Written at once in a single place, they are never half there.
+  if (first && places.size > 1)
+    for (const [place, keys] of places) {
+      const [now, later] = [true, false].map((is) => keys.filter((key) => first.has(key) === is));
+      if (!now?.length || !later?.length) continue;
+      early.push([place, now]);
+      places.set(place, later);
+    }
   let done = true;
   let telling = false;
   try {
-    for (const [place, keys] of places) {
+    for (const [place, keys] of [...early, ...places]) {
       const same = () => unchanged(ctx, local, keys, place);
       // If the page closes, one of them will tell for the others: not one that the user has just made the same.
       if (adapter.atomic && keys.length > 1 && !(await same())) return false;
@@ -812,7 +823,9 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
       if (b === undefined) {
         // Another device may be doing the same with these two, each on its own copy: the same one moves on both.
         const [stays, moves, moved] = versions && l.hash > r.hash ? [l, r, other] : [r, l, mine];
-        const also = adapter.fork?.(key, moved, Number.parseInt(moves.hash.slice(0, 12), 16));
+        // Two records may hold the same value, and each has to move on its own.
+        const name = hex(await digest(utf8(JSON.stringify([key, moves.hash]))));
+        const also = adapter.fork?.(key, moved, Number.parseInt(name.slice(0, 12), 16));
         if (also) {
           forks.set(also[0], key);
           return { entry: stays, also: [also[0], await entryOf(also[1], local.parts)] };
@@ -966,6 +979,7 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
         return next;
       };
       const written = await applyTo(ctx, "sync", local, put, plan.remove, {
+        first: forks,
         copy,
         async before(keys) {
           await ctx.goOn();
@@ -1203,7 +1217,10 @@ function newest(
   const at = (value: unknown) => {
     try {
       const date = adapter.date?.(key, value);
-      return date === undefined || date === null ? Number.NaN : new Date(date).getTime();
+      if (date === undefined || date === null) return Number.NaN;
+      // Without a time zone, it would be another moment on another device, and each would find its own version the newer.
+      const isLocal = typeof date === "string" && /^[\d-]+[T ]\d[\d:.]*$/.test(date);
+      return new Date(isLocal ? `${date.replace(" ", "T")}Z` : date).getTime();
     } catch {
       return Number.NaN;
     }

@@ -320,7 +320,7 @@ export interface Keep {
   /** With the code of a folder (`disk`), `handle` is that folder here; without it, refused as `invalid`, `handle`. */
   useSetupCode(code: string, handle?: FileSystemDirectoryHandle): Promise<SyncResult>;
   exportFile(options?: { passphrase?: string }): Promise<Blob>;
-  /** `merge` adds what is missing here; `replace` makes this device's data the file's. */
+  /** `merge` adds what is missing here, and merges what differs or takes the newer one; `replace` makes this device's data the file's. */
   importFile(
     file: Blob,
     options?: { passphrase?: string; mode?: "merge" | "replace" },

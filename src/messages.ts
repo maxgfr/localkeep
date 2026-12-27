@@ -128,7 +128,7 @@ export const en = {
   exported: "Backup file created — check your downloads",
   file: "File to import",
   importMode: "What to do with the data here",
-  importMerge: "Add what is missing",
+  importMerge: "Add what is missing or newer",
   importReplace: "Replace everything",
   import: "Import the file",
   importReplaceAsk:
@@ -330,7 +330,7 @@ const fr: Messages = {
   exported: "Fichier de sauvegarde créé : regardez dans vos téléchargements",
   file: "Fichier à importer",
   importMode: "Que faire des données présentes",
-  importMerge: "Ajouter ce qui manque",
+  importMerge: "Ajouter ce qui manque ou est plus récent",
   importReplace: "Tout remplacer",
   import: "Importer le fichier",
   importReplaceAsk:

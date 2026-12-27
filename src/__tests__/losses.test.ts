@@ -188,6 +188,61 @@ describe("large contents", () => {
   });
 });
 
+describe("records that have to move", () => {
+  for (const [name, make] of STORAGES) {
+    it(`two that hold the same both stay, through ${name}`, async () => {
+      const s = make();
+      const fork: Adapter["fork"] = (_, value, seed) => [`n/${seed}`, value];
+      const [a, b] = [device(s.fetch, { fork }), device(s.fetch, { fork })];
+      set(a, { "n/1": "bob", "n/2": "dan" });
+      set(b, { "n/1": "alice", "n/2": "alice" });
+      await link(a, s);
+      await link(b, s);
+      await ok(a.keep.sync());
+      await ok(b.keep.sync());
+      for (const { data, keep } of [a, b]) {
+        expect([...data.values()].sort()).toEqual(["alice", "alice", "bob", "dan"]);
+        expect(keep.state.aside).toEqual([]);
+      }
+    });
+
+    it(`the page closes after the first place is written, through ${name}`, async () => {
+      for (const flip of [false, true]) {
+        const s = make();
+        const more: Partial<Adapter> = {
+          fork: (key, value, seed) => [`${key === "n/1" ? "n" : "m"}/${seed}`, value],
+          place: (key) => key[0] ?? "",
+        };
+        const a = device(s.fetch, more);
+        const b = device(s.fetch, more);
+        const [one, two] = flip ? [b, a] : [a, b];
+        await link(a, s);
+        await link(b, s);
+        set(one, { "n/1": "alice", "n/2": "carol" });
+        set(two, { "n/1": "bob", "n/2": "dan" });
+        await ok(a.keep.sync());
+        const store = memoryAdapter(b.data, more);
+        let left = 1;
+        const closing = b.open({
+          adapter: {
+            ...store,
+            atomic: true,
+            apply: (changes) => (left-- > 0 ? store.apply(changes) : new Promise(() => {})),
+          },
+        });
+        void closing.sync();
+        while (left >= 0) await new Promise((resolve) => setTimeout(resolve, 1));
+        const again = b.open({}, { locks: locks() });
+        await ok(again.sync());
+        await ok(a.keep.sync());
+        await ok(again.sync());
+        for (const { data } of [a, b])
+          expect([...data.values()].sort()).toEqual(["alice", "bob", "carol", "dan"]);
+      }
+    });
+  }
+});
+
 describe("what comes and the app cannot read yet", () => {
   for (const [name, make] of [...STORAGES])
     it(`waits, and makes no second record of it, through ${name}`, async () => {

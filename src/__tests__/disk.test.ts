@@ -858,6 +858,32 @@ describe("a folder of the device", () => {
       }
     }, 60_000);
 
+    it("two devices in different time zones agree on the newer of two dates without one", async () => {
+      const zone = process.env.TZ;
+      const date = (_: string, value: unknown) => value as string;
+      try {
+        const [a, b] = await several(2, { "n/1": "2026-01-01T00:00:00" }, { date });
+        const here = async (one: Copy, other?: Copy) => {
+          process.env.TZ = one === a ? "America/New_York" : "Europe/Berlin";
+          await (other ? bring(other, one) : sync(one));
+        };
+        a.d.data.set("n/1", "2026-01-02T10:00:00");
+        b.d.data.set("n/1", "2026-01-02T10:00:00Z");
+        await here(a);
+        await here(b);
+        for (let i = 0; i < 4; i++) {
+          const files = [fileOf(a.folder).bytes, fileOf(b.folder).bytes] as const;
+          [fileOf(b.folder).bytes, fileOf(a.folder).bytes] = files;
+          await here(a);
+          await here(b);
+        }
+        expect(a.d.data).toEqual(b.d.data);
+      } finally {
+        if (zone === undefined) delete process.env.TZ;
+        else process.env.TZ = zone;
+      }
+    });
+
     it("a new record moved to another number, and not written, is not lost", async () => {
       const fork: Adapter["fork"] = (_, value, seed) => [`n/${seed}`, value];
       for (const [mine, theirs] of [
