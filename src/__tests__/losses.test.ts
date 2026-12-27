@@ -188,6 +188,60 @@ describe("large contents", () => {
   });
 });
 
+describe("what comes and the app cannot read yet", () => {
+  for (const [name, make] of [...STORAGES])
+    it(`waits, and makes no second record of it, through ${name}`, async () => {
+      const s = make();
+      const refused = new Set<string>();
+      const isBad = (value: unknown) => (value as { bad?: boolean } | undefined)?.bad === true;
+      const fork: Adapter["fork"] = (key, value, seed) => [`${key}-${seed}`, value];
+      const a = device(s.fetch, { fork });
+      const b = device(s.fetch);
+      const store = memoryAdapter(b.data);
+      const keep = b.open({
+        adapter: {
+          ...store,
+          fork,
+          owns: (key) => (refused.has(key) ? undefined : true),
+          skip: (key) => refused.has(key),
+          apply({ put, ...rest }) {
+            const read = new Map([...put].filter(([, value]) => !isBad(value)));
+            for (const key of put.keys()) if (!read.has(key)) refused.add(key);
+            return store.apply({ ...rest, put: read });
+          },
+        },
+      });
+      const sync = async () => {
+        await ok(keep.sync());
+        refused.clear();
+      };
+      set(a, { "n/1": { v: 1 }, "n/2": { v: 1 } });
+      await link(a, s);
+      await link(b, s, keep);
+      set(a, { "n/1": { v: 2, bad: true } });
+      await ok(a.keep.sync());
+      for (let i = 0; i < 3; i++) await sync();
+      expect(plain(b.data)).toEqual({ "n/1": { v: 1 }, "n/2": { v: 1 } });
+      expect(keep.state.aside).toEqual([]);
+      await ok(a.keep.sync());
+      expect(plain(a.data)).toEqual({ "n/1": { v: 2, bad: true }, "n/2": { v: 1 } });
+      set(a, { "n/1": { v: 3 } });
+      await ok(a.keep.sync());
+      await sync();
+      expect(plain(b.data)).toEqual({ "n/1": { v: 3 }, "n/2": { v: 1 } });
+      expect(keep.state.aside).toEqual([]);
+      // Deleted there while refused here: gone from both.
+      set(a, { "n/1": { v: 4, bad: true } });
+      await ok(a.keep.sync());
+      await sync();
+      a.data.delete("n/1");
+      await ok(a.keep.sync());
+      await sync();
+      await ok(a.keep.sync());
+      expect([plain(a.data), plain(b.data)]).toEqual([{ "n/2": { v: 1 } }, { "n/2": { v: 1 } }]);
+    });
+});
+
 describe("a setup that was interrupted", () => {
   it("goes on with the same key, and never mixes two", async () => {
     const s = fakeGithub();

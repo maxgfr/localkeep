@@ -936,7 +936,7 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
     const taken = (file: MainFile, bytes: Uint8Array): Base => {
       if (versions)
         return { rev: file.rev, tip: file.log[0] ?? "", hashes: new Map(), file: bytes };
-      const hashes = hashesOf(adapter, file.records, { skipped, base, ignored });
+      const hashes = hashesOf(adapter, file.records, local.side, { skipped, base, ignored });
       // An older version of the file, or a record already unsure that stays as it is here: it may come from a later one,
       // that it will be merged with some day. Changed here since that one, it is no older version, even when it is equal.
       if (known && file === theirs)
@@ -1237,6 +1237,7 @@ function placesOf(tree: Tree, file: MainFile | undefined): Map<string, Place> {
 function hashesOf(
   adapter: Adapter,
   records: Side,
+  local: Side,
   not: {
     skipped: ReadonlyMap<string, unknown>;
     base: ReadonlyMap<string, string> | undefined;
@@ -1246,6 +1247,9 @@ function hashesOf(
   const hashes = new Map<string, string>();
   for (const [key, { hash }] of records)
     if (owned(adapter, key) && !not.ignored.has(key)) hashes.set(key, hash);
+  // Refused by the app for what it now is there: here it is still the version it was.
+  for (const [key, before] of not.base ?? [])
+    if (!owned(adapter, key) && local.has(key)) hashes.set(key, before);
   for (const key of not.skipped.keys()) {
     const before = not.base?.get(key);
     if (before === undefined) hashes.delete(key);
