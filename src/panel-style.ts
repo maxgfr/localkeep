@@ -1,30 +1,30 @@
 /** Constructable style sheet: works under `style-src 'self'`. Colours meet WCAG AA in both themes. */
 const LIGHT = `
 color-scheme: light;
---accent: var(--lk-accent, #1a56b0);
---on-accent: var(--lk-on-accent, #fff);
---bg: var(--lk-bg, #fff);
---fg: var(--lk-fg, #1b1f24);
---muted: var(--lk-muted, #57606a);
---line: var(--lk-line, #8c959f);
---danger: var(--lk-danger, #b3261e);`;
+--_accent: var(--lk-accent, #1a56b0);
+--_on-accent: var(--lk-on-accent, #fff);
+--_bg: var(--lk-bg, #fff);
+--_fg: var(--lk-fg, #1b1f24);
+--_muted: var(--lk-muted, #57606a);
+--_line: var(--lk-line, #8c959f);
+--_danger: var(--lk-danger, #b3261e);`;
 const DARK = `
 color-scheme: dark;
---accent: var(--lk-accent, #8ab4f8);
---on-accent: var(--lk-on-accent, #0b1526);
---bg: var(--lk-bg, #16191d);
---fg: var(--lk-fg, #e8eaed);
---muted: var(--lk-muted, #a9b1ba);
---line: var(--lk-line, #6e7781);
---danger: var(--lk-danger, #f2a19a);`;
+--_accent: var(--lk-accent, #8ab4f8);
+--_on-accent: var(--lk-on-accent, #0b1526);
+--_bg: var(--lk-bg, #16191d);
+--_fg: var(--lk-fg, #e8eaed);
+--_muted: var(--lk-muted, #a9b1ba);
+--_line: var(--lk-line, #6e7781);
+--_danger: var(--lk-danger, #f2a19a);`;
 
 export const STYLE = `
 :host {${LIGHT}
   display: block;
   box-sizing: border-box;
   padding: 1rem;
-  background: var(--bg);
-  color: var(--fg);
+  background: var(--_bg);
+  color: var(--_fg);
   font: 1rem/1.5 var(--lk-font, system-ui, sans-serif);
   border-radius: var(--lk-radius, 10px);
   overflow-wrap: anywhere;
@@ -43,35 +43,35 @@ ul { padding: 0; list-style: none; }
 .stack, form, section { display: grid; gap: .75rem; grid-template-columns: minmax(0, 1fr); }
 .panel { gap: 1.5rem; }
 .panel > :empty { position: absolute; }
-section { padding-top: 1.25rem; border-top: 1px solid var(--line); }
-.hint { color: var(--muted); font-size: .9rem; }
+section { padding-top: 1.25rem; border-top: 1px solid var(--_line); }
+.hint { color: var(--_muted); font-size: .9rem; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .item { display: flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: center; justify-content: space-between; padding: .25rem 0; }
 .item > :first-child { flex: 1 1 12rem; min-width: 0; }
 .field { display: grid; gap: .25rem; }
 label { font-weight: 600; }
 .pick { display: flex; gap: .6rem; align-items: center; min-height: 44px; font-weight: 400; cursor: pointer; }
-.pick input { width: 1.25rem; height: 1.25rem; margin: 0; flex: none; accent-color: var(--accent); }
+.pick input { width: 1.25rem; height: 1.25rem; margin: 0; flex: none; accent-color: var(--_accent); }
 .kinds { display: flex; flex-wrap: wrap; gap: 0 1.25rem; }
 input:not([type="radio"], [type="checkbox"]), textarea {
-  width: 100%; min-height: 44px; padding: .55rem .7rem; font: inherit; color: var(--fg); background: var(--bg);
-  border: 1px solid var(--line); border-radius: calc(var(--lk-radius, 10px) * .7);
+  width: 100%; min-height: 44px; padding: .55rem .7rem; font: inherit; color: var(--_fg); background: var(--_bg);
+  border: 1px solid var(--_line); border-radius: calc(var(--lk-radius, 10px) * .7);
 }
 textarea, pre, .mono { font-family: ui-monospace, monospace; font-size: .875rem; }
-pre { padding: .75rem; overflow: auto; border: 1px solid var(--line); border-radius: calc(var(--lk-radius, 10px) * .7); }
-[aria-invalid="true"] { border-color: var(--danger) !important; }
+pre { padding: .75rem; overflow: auto; border: 1px solid var(--_line); border-radius: calc(var(--lk-radius, 10px) * .7); }
+[aria-invalid="true"] { border-color: var(--_danger) !important; }
 button, summary, .link {
   display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px;
-  padding: .5rem 1rem; font: inherit; font-weight: 600; color: var(--accent); cursor: pointer;
+  padding: .5rem 1rem; font: inherit; font-weight: 600; color: var(--_accent); cursor: pointer;
 }
-button { background: var(--bg); border: 1px solid var(--accent); border-radius: calc(var(--lk-radius, 10px) * .7); }
-button.main { background: var(--accent); color: var(--on-accent); }
-button.danger { color: var(--danger); border-color: var(--danger); }
+button { background: var(--_bg); border: 1px solid var(--_accent); border-radius: calc(var(--lk-radius, 10px) * .7); }
+button.main { background: var(--_accent); color: var(--_on-accent); }
+button.danger { color: var(--_danger); border-color: var(--_danger); }
 button[aria-disabled="true"] { opacity: .7; cursor: progress; }
 summary, .link { justify-content: flex-start; padding: .5rem 0; }
 summary { display: list-item; align-content: center; }
-:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-.box { padding: .9rem; border: 1px solid var(--line); border-radius: var(--lk-radius, 10px); }
-.error, .wrong { color: var(--danger); }
+:focus-visible { outline: 3px solid var(--_accent); outline-offset: 2px; }
+.box { padding: .9rem; border: 1px solid var(--_line); border-radius: var(--lk-radius, 10px); }
+.error, .wrong { color: var(--_danger); }
 .error { font-weight: 600; }
 `;
