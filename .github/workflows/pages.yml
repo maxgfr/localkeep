@@ -1,4 +1,4 @@
-# The presentation page, https://maxgfr.github.io/localkeep/, with the library built from the same commit. Releases nothing.
+# The presentation page, https://localkeep.maxgfr.fr/, with the library built from the same commit. Releases nothing.
 name: Pages
 
 on:

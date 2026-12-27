@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://maxgfr.github.io/localkeep/sitemap.xml
+Sitemap: https://localkeep.maxgfr.fr/sitemap.xml

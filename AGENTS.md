@@ -56,7 +56,7 @@ bun run release:files
 - `src/panel.ts`, `src/messages.ts` - `<localkeep-panel>`; no HTML from text and no inline style, so it works under
   Trusted Types and a strict CSP; every message in `en` and `fr`
 - `build/` is the package that npm installs, `dist/` the single-file build (`scripts/bundle.ts`)
-- `site/` - https://maxgfr.github.io/localkeep/: static, but for a demo that runs two keeps of the built library in memory.
+- `site/` - https://localkeep.maxgfr.fr/: static, but for a demo that runs two keeps of the built library in memory.
   `scripts/site.ts` assembles it with the version of `package.json`, `pages.yml` deploys it. In no package nor release; a
   push that only changes it releases nothing, the version being out
 - In the file: `wanted`, contents a device could not read, for whoever has them to send again; `parts`, the name of every
