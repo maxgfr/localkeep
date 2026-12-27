@@ -4,7 +4,7 @@ import { unpackFile } from "../file.js";
 import { openFile } from "../seal.js";
 import type { Keep, KeepState, SyncResult } from "../types.js";
 import { device, everything, KEY, memoryAdapter, pass, plain, type TestDevice } from "./devices.js";
-import { type FakeStorage, fakeGithub, fakeS3 } from "./fakes.js";
+import { type FakeStorage, fakeGithub, fakeS3, STORAGES } from "./fakes.js";
 
 const FILE = "localkeep/tick.lk";
 const ok = async (result: Promise<SyncResult>) => {
@@ -20,12 +20,9 @@ const many = (n: number, prefix = "n/") =>
 const link = (d: TestDevice, s: FakeStorage, keep: Keep = d.keep) =>
   ok(keep.configure(s.target, { key: KEY }));
 const big = (seed: number, size = 70_000) => new Uint8Array(size).fill(seed);
-const parts = (s: FakeStorage) => [...s.files.keys()].filter((p) => p.includes(".parts/"));
+const parts = (s: FakeStorage) => [...s.files.keys()].filter((p) => /\.parts\/(?!turn-)/.test(p));
 
-for (const [name, make] of [
-  ["GitHub", fakeGithub],
-  ["S3", fakeS3],
-] as const)
+for (const [name, make] of STORAGES)
   describe(`two devices through ${name}`, () => {
     it("end with the same data, deletions and large contents included", async () => {
       const s = make();
@@ -54,7 +51,7 @@ for (const [name, make] of [
       expect(parts(s)).toHaveLength(1);
       // Nothing readable, the names included.
       for (const [path, { bytes }] of s.files) {
-        expect(path).toMatch(/^localkeep\/tick(\.lk|\.parts\/[0-9a-f]{64})$/);
+        expect(path).toMatch(/^localkeep\/tick(\.lk|\.parts\/(turn-)?[0-9a-f]{64})$/);
         expect(new TextDecoder("latin1").decode(bytes)).not.toMatch(/changed|n\/1/);
       }
     });

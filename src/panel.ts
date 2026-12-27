@@ -1,7 +1,7 @@
 import { KeepError, type KeepErrorCode } from "./errors.js";
 import { type Messages, registerMessages, translator } from "./messages.js";
 import { STYLE } from "./panel-style.js";
-import { wrongFields } from "./target.js";
+import { isSafeUrl, wrongFields } from "./target.js";
 import type {
   ImportResult,
   Keep,
@@ -13,8 +13,7 @@ import type {
 
 export { type Messages, registerMessages } from "./messages.js";
 
-const TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new";
-const KINDS: readonly TargetKind[] = ["github", "s3"];
+const KINDS: readonly TargetKind[] = ["github", "gitlab", "gitea", "s3", "webdav"];
 type Field =
   | "repo"
   | "token"
@@ -23,24 +22,48 @@ type Field =
   | "bucket"
   | "accessKeyId"
   | "secretAccessKey"
+  | "url"
+  | "username"
+  | "password"
   | "folder"
   | "key";
 const FIELDS: Record<TargetKind, readonly Field[]> = {
   github: ["repo", "token"],
+  gitlab: ["url", "repo", "token"],
+  gitea: ["url", "repo", "token"],
   s3: ["endpoint", "region", "bucket", "accessKeyId", "secretAccessKey"],
+  webdav: ["url", "username", "password"],
 };
-const SECRET: readonly Field[] = ["token", "secretAccessKey", "key"];
-const HINTS: Partial<Record<Field, keyof Messages>> = {
+const SECRET: readonly Field[] = ["token", "secretAccessKey", "password", "key"];
+const HINTS: Partial<Record<Field | `${TargetKind}.${Field}`, keyof Messages>> = {
   repo: "repoHint",
-  token: "tokenHint",
+  "github.token": "tokenHint",
+  "gitlab.repo": "gitlabRepoHint",
+  "gitlab.token": "gitlabTokenHint",
+  "gitea.token": "giteaTokenHint",
+  "gitea.url": "giteaUrlHint",
+  "webdav.url": "webdavUrlHint",
+  password: "passwordHint",
   endpoint: "endpointHint",
   folder: "folderHint",
   key: "keyHint",
 };
-const EXAMPLES: Partial<Record<Field, string>> = {
+/** Where most accounts are: written in the form from the start. */
+const SITES: Partial<Record<TargetKind, string>> = {
+  gitlab: "https://gitlab.com",
+  gitea: "https://codeberg.org",
+};
+/** Where each site makes a token. */
+const TOKEN_PAGES: Partial<Record<TargetKind, string>> = {
+  github: "https://github.com/settings/personal-access-tokens/new",
+  gitlab: "/-/user_settings/personal_access_tokens?name=localkeep&scopes=api",
+  gitea: "/user/settings/applications",
+};
+const EXAMPLES: Partial<Record<Field | `${TargetKind}.${Field}`, string>> = {
   repo: "me/my-data",
   endpoint: "https://s3.eu-west-3.amazonaws.com",
   region: "eu-west-3",
+  "webdav.url": "https://cloud.example.com/remote.php/dav/files/me",
   folder: "localkeep",
 };
 
@@ -550,12 +573,15 @@ export class LocalkeepPanel extends Base {
     const shown = this.#open.has("shown");
     const input = (name: Field) => {
       const wrong = this.#wrong.includes(name);
-      const hint = HINTS[name];
+      const of = `${this.#kind}.${name}` as const;
+      const hint = HINTS[of] ?? HINTS[name];
       const said = [hint && `${name}-hint`, wrong && `${name}-wrong`].filter(Boolean).join(" ");
       const why = t(
-        name === "repo" || name === "folder" || name === "endpoint" || name === "key"
-          ? `invalid.${name}`
-          : "invalid.required",
+        name === "url"
+          ? "invalid.endpoint"
+          : name === "repo" || name === "folder" || name === "endpoint" || name === "key"
+            ? `invalid.${name}`
+            : "invalid.required",
       );
       return h(
         "div",
@@ -564,16 +590,18 @@ export class LocalkeepPanel extends Base {
         h("input", {
           id: name,
           type: SECRET.includes(name) && !shown ? "password" : "text",
-          inputmode: name === "endpoint" ? "url" : "text",
+          inputmode: name === "endpoint" || name === "url" ? "url" : "text",
           autocomplete: "off",
           autocapitalize: "none",
           spellcheck: "false",
-          placeholder: EXAMPLES[name],
+          placeholder: EXAMPLES[of] ?? EXAMPLES[name],
           value: this.#values[name] ?? "",
           "aria-invalid": wrong ? "true" : undefined,
           "aria-describedby": said || undefined,
           input: (event) => {
             this.#values[name] = (event.target as HTMLInputElement).value;
+            if (name === "url")
+              this.#root?.getElementById("token-page")?.setAttribute("href", this.#tokenPage());
           },
         }),
         hint && h("p", { class: "hint", id: `${name}-hint` }, t(hint)),
@@ -653,7 +681,7 @@ export class LocalkeepPanel extends Base {
                   value: kind,
                   checked: kind === this.#kind,
                   change: () => {
-                    this.#kind = kind;
+                    this.#pick(kind);
                     this.#wrong = [];
                     this.#failure = undefined;
                     this.#draw();
@@ -665,19 +693,21 @@ export class LocalkeepPanel extends Base {
           ),
         ),
         ...FIELDS[this.#kind].map(input),
-        this.#kind === "github" &&
+        TOKEN_PAGES[this.#kind] &&
           h(
             "a",
             {
               class: "link",
               id: "token-page",
-              href: TOKEN_PAGE,
+              href: this.#tokenPage(),
               target: "_blank",
               rel: "noreferrer",
             },
-            t("tokenLink"),
+            t("tokenLink", { kind: t(this.#kind) }),
           ),
         this.#kind === "s3" && this.#cors(),
+        this.#kind === "webdav" &&
+          h("p", { class: "hint" }, t("webdavCors", { site: location.origin })),
         input("key"),
         details("more", t("more"), input("folder")),
         h(
@@ -704,6 +734,20 @@ export class LocalkeepPanel extends Base {
         ),
       ),
     );
+  }
+  #pick(kind: TargetKind): void {
+    this.#kind = kind;
+    const { url } = this.#values;
+    // The one of another kind means nothing for this one; an address the user typed stays.
+    if (!url || Object.values(SITES).includes(url)) this.#values.url = SITES[kind] ?? "";
+  }
+  /** On the site typed, once it is one. */
+  #tokenPage(): string {
+    const page = TOKEN_PAGES[this.#kind] ?? "";
+    const { url = "" } = this.#values;
+    return this.#kind === "github"
+      ? page
+      : (isSafeUrl(url) ? url.replace(/\/+$/, "") : SITES[this.#kind]) + page;
   }
   #send(text: string, id: string) {
     return h(

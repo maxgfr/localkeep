@@ -12,7 +12,9 @@ export type {
   Adapter,
   AsideItem,
   Changes,
+  GiteaTarget,
   GithubTarget,
+  GitlabTarget,
   ImportResult,
   Keep,
   KeepFailure,
@@ -27,4 +29,5 @@ export type {
   Target,
   TargetInput,
   TargetKind,
+  WebdavTarget,
 } from "./types.js";

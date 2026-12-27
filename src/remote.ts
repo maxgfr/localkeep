@@ -1,7 +1,29 @@
 import { type Bytes, b64, digest, fromB64, hex, utf8 } from "./bytes.js";
 import { KeepError } from "./errors.js";
+import { giteaRemote, gitlabRemote } from "./forges.js";
+import {
+  type Answer,
+  type Ask,
+  ask,
+  BINARY,
+  condition,
+  encodePart,
+  encodePath,
+  etag,
+  type Fetch,
+  json,
+  type Net,
+  probeName,
+  proveConditions,
+  REST_MS,
+  RETRIES,
+  refused,
+} from "./net.js";
 import { filePath, partPath } from "./target.js";
 import type { GithubTarget, S3Target, Target, TargetKind } from "./types.js";
+import { webdavRemote } from "./webdav.js";
+
+export type { Fetch } from "./net.js";
 
 /**
  * The app's file on the user's storage, and its large contents beside it. A write only replaces the version that was
@@ -31,135 +53,15 @@ export interface Remote {
 
 /**
  * The most a sealed file and all of an app's files may weigh. GitHub reads files up to 100 MB but takes them as base64
- * in one JSON request, and a repository is meant to stay under a few GB with everything it ever held.
+ * in one JSON request, as the other git servers do, and a repository is meant to stay under a few GB with everything it ever held.
  */
 export const LIMITS: Record<TargetKind, { file: number; total: number }> = {
   github: { file: 20e6, total: 500e6 },
+  gitlab: { file: 20e6, total: 500e6 },
+  gitea: { file: 20e6, total: 500e6 },
   s3: { file: 100e6, total: 5e9 },
+  webdav: { file: 100e6, total: 5e9 },
 };
-
-export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
-
-interface Net {
-  fetch: Fetch;
-  signal: AbortSignal | undefined;
-  rest(ms: number): Promise<void>;
-  /** What a request that got no answer means here. */
-  unreachable: "network" | "cors";
-}
-
-/** A minute, and more for what is heavy: 50 kB a second at least. */
-const TIMEOUT_MS = 60_000;
-const MS_PER_BYTE = 1 / 50;
-/** What an answer that does not say may weigh. */
-const UNKNOWN_LENGTH = 10e6;
-const RETRIES = 5;
-const REST_MS = 1_200;
-
-interface Ask {
-  method: string;
-  headers?: Record<string, string>;
-  body?: string | Uint8Array;
-}
-interface Answer {
-  ok: boolean;
-  status: number;
-  headers: Headers;
-  bytes: Bytes;
-  text(): string;
-}
-
-async function ask(net: Net, url: string, a: Ask): Promise<Answer> {
-  if (net.signal?.aborted) throw new KeepError("stopped");
-  const control = new AbortController();
-  let late = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const allow = (bytes: number) => {
-    clearTimeout(timer);
-    timer = setTimeout(
-      () => {
-        late = true;
-        control.abort();
-      },
-      TIMEOUT_MS + bytes * MS_PER_BYTE,
-    );
-  };
-  allow(a.body?.length ?? 0);
-  const stop = () => control.abort();
-  net.signal?.addEventListener("abort", stop);
-  try {
-    const response = await net.fetch(url, {
-      method: a.method,
-      ...(a.headers ? { headers: a.headers } : {}),
-      ...(a.body === undefined ? {} : { body: a.body as string | Bytes }),
-      // Never the browser's copy: what was written a moment ago must be read back.
-      cache: "no-store",
-      credentials: "omit",
-      referrerPolicy: "no-referrer",
-      // Never followed: a 307 would send the file again, to wherever it says. Not "error", which looks as no answer.
-      redirect: "manual",
-      signal: control.signal,
-    });
-    if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400))
-      throw new KeepError("moved");
-    allow(Number(response.headers.get("content-length")) || UNKNOWN_LENGTH);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    return {
-      ok: response.ok,
-      status: response.status,
-      headers: response.headers,
-      bytes,
-      text: () => new TextDecoder().decode(bytes),
-    };
-  } catch (error) {
-    if (error instanceof KeepError) throw error;
-    if (net.signal?.aborted) throw new KeepError("stopped");
-    if (globalThis.navigator?.onLine === false) throw new KeepError("offline");
-    throw new KeepError(late ? "network" : net.unreachable);
-  } finally {
-    clearTimeout(timer);
-    net.signal?.removeEventListener("abort", stop);
-  }
-}
-
-function refused(a: Answer): KeepError {
-  const { status } = a;
-  const as = (code: ConstructorParameters<typeof KeepError>[0]) =>
-    new KeepError(code, `${code} (${status})`, status);
-  if (status === 401) return as("auth");
-  if (
-    status === 429 ||
-    status === 503 ||
-    (status === 403 &&
-      (a.headers.get("x-ratelimit-remaining") === "0" || a.headers.has("retry-after")))
-  )
-    return as("busy");
-  if (status === 403) return as("forbidden");
-  if (status === 404) return as("not-found");
-  if (status === 409 || status === 412) return as("conflict");
-  if (status === 413) return as("too-big");
-  if (status === 507) return as("quota");
-  return as("server");
-}
-
-/** The version a storage gives in its `ETag`; a compressed answer marks it weak, the file is the same. */
-function etag(a: Answer): string {
-  const tag = a.headers.get("etag")?.replace(/^W\//, "");
-  if (!tag) throw new KeepError("no-version");
-  return tag;
-}
-const condition = (version: string | undefined): Record<string, string> =>
-  version === undefined ? { "if-none-match": "*" } : { "if-match": version };
-
-/** A path as it goes in an address: each part percent-encoded, as S3 signs it. */
-const encodePart = (part: string) =>
-  encodeURIComponent(part).replace(
-    /[!'()*]/g,
-    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
-  );
-const encodePath = (path: string) => path.split("/").map(encodePart).join("/");
-
-const BINARY = { "content-type": "application/octet-stream" };
 
 // --- GitHub ---
 
@@ -246,14 +148,6 @@ function githubRemote(t: GithubTarget, app: string, net: Net): Remote {
   };
 }
 
-function json<T>(a: Answer): T {
-  try {
-    return JSON.parse(a.text()) as T;
-  } catch {
-    throw new KeepError("server", "the storage answered something else", a.status);
-  }
-}
-
 // --- S3 and compatible storages (AWS, Cloudflare R2, Backblaze B2, Scaleway, MinIO) ---
 
 export interface SignedRequest {
@@ -303,46 +197,6 @@ export async function signS3(r: SignedRequest): Promise<Record<string, string>> 
     authorization: `AWS4-HMAC-SHA256 Credential=${r.accessKeyId}/${scope}, SignedHeaders=${signed}, Signature=${signature}`,
   };
 }
-
-/** What `proveConditions` needs of a storage, on a path of its own. */
-interface Probe {
-  get(): Promise<RemoteFile | undefined>;
-  put(bytes: Uint8Array, version: string | undefined): Promise<void>;
-  drop(): Promise<void>;
-}
-
-/** Some storages ignore the condition without a word; others never recognise the version they gave. */
-async function proveConditions(probe: Probe, rest: Net["rest"]): Promise<void> {
-  const accepts = (text: string, version: string | undefined) =>
-    probe.put(utf8(text), version).then(
-      () => true,
-      (error) => {
-        if (error instanceof KeepError && error.code === "conflict") return false;
-        throw error;
-      },
-    );
-  const unsafe = () => new KeepError("unsafe");
-  try {
-    if (!(await accepts("1", undefined))) throw unsafe();
-    if (await accepts("2", undefined)) throw unsafe();
-    // The version it gives must be one it takes back; one failure may only be of a moment.
-    for (let i = 0; ; i++) {
-      const file = await probe.get();
-      if (i === RETRIES) throw unsafe();
-      if (file && (await accepts("3", '"another-version"'))) throw unsafe();
-      if (file && (await accepts("4", file.version))) {
-        // And no longer be good once the file has changed.
-        if (await accepts("5", file.version)) throw unsafe();
-        return;
-      }
-      await rest(REST_MS);
-    }
-  } finally {
-    // A few bytes that say nothing: not a reason to fail.
-    await probe.drop().catch(() => {});
-  }
-}
-const probeName = () => `probe-${hex(crypto.getRandomValues(new Uint8Array(8)))}`;
 
 function s3Remote(t: S3Target, app: string, net: Net): Remote {
   // The bucket in the path, not in the host: every compatible storage has it, with one certificate.
@@ -417,8 +271,19 @@ export function openRemote(
     rest = sleep,
   }: { fetch?: Fetch; signal?: AbortSignal; rest?: (ms: number) => Promise<void> } = {},
 ): Remote {
-  const net = { fetch, signal, rest };
-  return target.kind === "github"
-    ? githubRemote(target, app, { ...net, unreachable: "network" })
-    : s3Remote(target, app, { ...net, unreachable: "cors" });
+  // Where the address is the user's own, no answer may also be a server that does not let this site in.
+  const own: Net = { fetch, signal, rest, unreachable: "cors" };
+  const known: Net = { ...own, unreachable: "network" };
+  switch (target.kind) {
+    case "github":
+      return githubRemote(target, app, known);
+    case "gitlab":
+      return gitlabRemote(target, app, own);
+    case "gitea":
+      return giteaRemote(target, app, own);
+    case "webdav":
+      return webdavRemote(target, app, own);
+    case "s3":
+      return s3Remote(target, app, own);
+  }
 }

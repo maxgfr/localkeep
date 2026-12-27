@@ -1,0 +1,60 @@
+name: Real storages
+
+on:
+  push:
+    paths:
+      - "src/remote.ts"
+      - "src/net.ts"
+      - "src/forges.ts"
+      - "src/webdav.ts"
+      - "src/engine.ts"
+      - "storages/**"
+      - "scripts/storage.sh"
+      - ".github/workflows/storages.yml"
+  # Their latest versions, once a week.
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: storages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  storage:
+    name: ${{ matrix.storage }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        storage: [gitea, forgejo, gitlab, minio, nextcloud, apache]
+        include:
+          # It writes over a file whatever version it is told to replace.
+          - storage: rclone
+            refused: unsafe
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Start and test
+        env:
+          STORAGE: ${{ matrix.storage }}
+          LOCALKEEP_REFUSED: ${{ matrix.refused }}
+        run: |
+          LOCALKEEP_STORAGE=$(scripts/storage.sh "$STORAGE")
+          export LOCALKEEP_STORAGE
+          bun test storages
+      - name: What the server said
+        if: failure()
+        env:
+          STORAGE: ${{ matrix.storage }}
+        run: docker logs --tail 150 "localkeep-$STORAGE" || true

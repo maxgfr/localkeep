@@ -9,13 +9,32 @@ export const en = {
   useCode: "Use this code",
   where: "Where to keep the data",
   github: "GitHub",
+  gitlab: "GitLab",
+  gitea: "Codeberg, Gitea",
   s3: "S3",
+  webdav: "WebDAV",
   repo: "Private repository",
   repoHint: "owner/name. A public repository is refused, even though the file is encrypted.",
   token: "Access token",
   tokenHint:
     "A fine-grained token limited to this repository, with the “Contents: Read and write” permission and nothing else.",
-  tokenLink: "Create a token on GitHub (new tab)",
+  gitlabRepoHint:
+    "owner/name, with its groups if any. Only a private project is accepted, even though the file is encrypted.",
+  gitlabTokenHint:
+    "With the “api” scope. A project access token opens this project only, where the plan has them; a personal one opens all of yours.",
+  giteaTokenHint:
+    "With “repository: Read and write” and nothing else, limited to this repository where the site offers it.",
+  tokenLink: "Create a token on {kind} (new tab)",
+  url: "Address",
+  giteaUrlHint: "Codeberg, or any other Forgejo or Gitea.",
+  webdavUrlHint:
+    "The WebDAV address of an existing folder: Nextcloud, ownCloud, a NAS. Nextcloud shows it in the settings of Files.",
+  username: "User name",
+  password: "Password",
+  passwordHint:
+    "Make a password for this app only in the settings of the server, rather than the one of your account.",
+  webdavCors:
+    "The server must let {site} in and show it the ETag header (CORS). Most servers do not until they are told to.",
   endpoint: "Endpoint",
   endpointHint: "AWS, Cloudflare R2, Backblaze B2, Scaleway, MinIO or any storage that speaks S3.",
   region: "Region",
@@ -177,13 +196,32 @@ const fr: Messages = {
   useCode: "Utiliser ce code",
   where: "Où garder les données",
   github: "GitHub",
+  gitlab: "GitLab",
+  gitea: "Codeberg, Gitea",
   s3: "S3",
+  webdav: "WebDAV",
   repo: "Dépôt privé",
   repoHint: "propriétaire/nom. Un dépôt public est refusé, même si le fichier est chiffré.",
   token: "Jeton d’accès",
   tokenHint:
     "Un jeton « fine-grained » limité à ce dépôt, avec la permission « Contents: Read and write » et rien d’autre.",
-  tokenLink: "Créer un jeton sur GitHub (nouvel onglet)",
+  gitlabRepoHint:
+    "propriétaire/nom, avec ses groupes s’il en a. Seul un projet privé est accepté, même si le fichier est chiffré.",
+  gitlabTokenHint:
+    "Avec la portée « api ». Un jeton de projet n’ouvre que ce projet, si l’offre le permet ; un jeton personnel ouvre tous les vôtres.",
+  giteaTokenHint:
+    "Avec « repository : lecture et écriture » et rien d’autre, limité à ce dépôt si le site le propose.",
+  tokenLink: "Créer un jeton sur {kind} (nouvel onglet)",
+  url: "Adresse",
+  giteaUrlHint: "Codeberg, ou tout autre Forgejo ou Gitea.",
+  webdavUrlHint:
+    "L’adresse WebDAV d’un dossier qui existe : Nextcloud, ownCloud, un NAS. Nextcloud la donne dans les réglages de Fichiers.",
+  username: "Nom d’utilisateur",
+  password: "Mot de passe",
+  passwordHint:
+    "Créez un mot de passe réservé à cette app dans les réglages du serveur, plutôt que celui de votre compte.",
+  webdavCors:
+    "Le serveur doit accepter {site} et lui montrer l’en-tête ETag (CORS). La plupart ne le font pas sans réglage.",
   endpoint: "Point d’accès (endpoint)",
   endpointHint: "AWS, Cloudflare R2, Backblaze B2, Scaleway, MinIO ou tout stockage compatible S3.",
   region: "Région",

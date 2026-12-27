@@ -4,6 +4,6 @@
     "rootDir": ".",
     "types": ["bun-types"]
   },
-  "include": ["src/**/*", "e2e/**/*", "scripts/**/*", "playwright.config.ts"],
+  "include": ["src/**/*", "e2e/**/*", "scripts/**/*", "storages/**/*", "playwright.config.ts"],
   "exclude": []
 }

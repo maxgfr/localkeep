@@ -14,7 +14,9 @@ import {
   plain,
   type TestDevice,
 } from "./devices.js";
-import { type FakeStorage, fakeGithub, fakeS3 } from "./fakes.js";
+import { type FakeStorage, fakeGithub, fakeS3, STORAGES } from "./fakes.js";
+
+const EVERY = STORAGES.map(([, make]) => make);
 
 /** Ways to lose data that an independent review found, one by one. */
 
@@ -39,7 +41,8 @@ const deaf = (s: FakeStorage, d: TestDevice, match: (method: string, path: strin
     {
       fetch: async (url, init) => {
         const answer = await s.fetch(url, init);
-        if (match(init.method ?? "GET", new URL(url).pathname)) throw new TypeError("lost");
+        const { method, path } = s.about(url, init);
+        if (match(method, path)) throw new TypeError("lost");
         return answer;
       },
     },
@@ -51,7 +54,8 @@ const older = async (d: TestDevice, s: FakeStorage, before: FakeStorage["files"]
     {},
     {
       fetch: async (url, init) => {
-        if (!first || init.method !== "GET" || !url.includes(".lk")) return s.fetch(url, init);
+        const { method, path } = s.about(url, init);
+        if (!first || method !== "GET" || !path.endsWith(".lk")) return s.fetch(url, init);
         first = false;
         const now = new Map(s.files);
         const show = (files: FakeStorage["files"]) => {
@@ -217,7 +221,7 @@ describe("a setup that was interrupted", () => {
   });
 
   it("whose file was written is not a file nobody can open", async () => {
-    for (const make of [fakeGithub, fakeS3]) {
+    for (const make of EVERY) {
       const s = make();
       const a = device(s.fetch);
       set(a, { "n/1": 1 });
@@ -421,7 +425,7 @@ describe("a page that closes in the middle", () => {
   });
 
   it("knows it again even after the storage gave an older answer", async () => {
-    for (const make of [fakeGithub, fakeS3])
+    for (const make of EVERY)
       for (const late of ["nothing", "the version before"]) {
         const s = make();
         const n = (v: unknown) => (v as { n?: number } | undefined)?.n ?? 0;
@@ -442,7 +446,7 @@ describe("a page that closes in the middle", () => {
   });
 
   it("merges nothing twice after a writing refused for having read an older file", async () => {
-    for (const make of [fakeGithub, fakeS3]) {
+    for (const make of EVERY) {
       const s = make();
       const n = (v: unknown) => (v as { n?: number } | undefined)?.n ?? 0;
       const merge: Adapter["merge"] = (_, base, l, r) =>
@@ -957,7 +961,7 @@ describe("disconnecting", () => {
   });
 
   it("deletes nothing on the storage", async () => {
-    for (const make of [fakeGithub, fakeS3]) {
+    for (const make of EVERY) {
       const s = make();
       const a = device(s.fetch);
       set(a, { "f/1": big(1) });
@@ -1969,7 +1973,7 @@ describe("another key on the same storage", () => {
 });
 
 describe("a writing whose answer was lost", () => {
-  for (const make of [fakeGithub, fakeS3])
+  for (const make of EVERY)
     it(`is remembered until the storage shows what became of it (${make.name})`, async () => {
       const s = make();
       const a = device(s.fetch);
@@ -2137,7 +2141,7 @@ describe("a record with a large content changed on both sides", () => {
 
 describe("a content used again", () => {
   it("is sent again when the storage no longer has it", async () => {
-    for (const make of [fakeGithub, fakeS3]) {
+    for (const make of EVERY) {
       const s = make();
       const a = device(s.fetch);
       set(a, { "f/1": big(1), "n/1": 1 });

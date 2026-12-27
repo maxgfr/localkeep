@@ -95,7 +95,34 @@ export interface S3Target {
   secretAccessKey: string;
   folder: string;
 }
-export type Target = GithubTarget | S3Target;
+export interface GitlabTarget {
+  kind: "gitlab";
+  /** `https://gitlab.com`, or the address of another GitLab. */
+  url: string;
+  /** `owner/name` of a private project, with its groups if any. */
+  repo: string;
+  token: string;
+  folder: string;
+}
+/** Codeberg, and any other Forgejo or Gitea. */
+export interface GiteaTarget {
+  kind: "gitea";
+  /** `https://codeberg.org`, for example. */
+  url: string;
+  /** `owner/name` of a private repository. */
+  repo: string;
+  token: string;
+  folder: string;
+}
+export interface WebdavTarget {
+  kind: "webdav";
+  /** An existing folder: `https://cloud.example.com/remote.php/dav/files/me` for Nextcloud. */
+  url: string;
+  username: string;
+  password: string;
+  folder: string;
+}
+export type Target = GithubTarget | GitlabTarget | GiteaTarget | S3Target | WebdavTarget;
 export type TargetKind = Target["kind"];
 type Loose<T> = T extends Target ? Omit<T, "folder"> & { folder?: string } : never;
 /** A target as an app or a form gives it. */

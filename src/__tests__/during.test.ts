@@ -4,7 +4,7 @@ import { idbAdapter, joinAdapters, localStorageAdapter } from "../index.js";
 import { syncSwitch } from "../switch.js";
 import type { Adapter, Keep, Records, SyncResult } from "../types.js";
 import { device, KEY, locks, memoryAdapter, memoryStorage, pass, plain } from "./devices.js";
-import { type FakeStorage, fakeGithub, fakeS3 } from "./fakes.js";
+import { type FakeStorage, fakeGithub, fakeS3, STORAGES } from "./fakes.js";
 
 /** What the user does while a sync is at work, in an app that keeps its data in several places. */
 
@@ -143,10 +143,7 @@ describe("just after a sync wrote in one place", () => {
     return { b, before, end };
   };
 
-  for (const [name, make] of [
-    ["GitHub", fakeGithub],
-    ["S3", fakeS3],
-  ] as const) {
+  for (const [name, make] of STORAGES) {
     it(`what is deleted there while another place is read stays deleted (${name})`, async () => {
       for (const tasksFirst of [true, false]) {
         const { b, before, end } = await start(make(), tasksFirst);

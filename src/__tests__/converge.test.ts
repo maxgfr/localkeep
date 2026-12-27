@@ -19,7 +19,7 @@ import {
   rows,
   type TestDevice,
 } from "./devices.js";
-import { type FakeStorage, fakeGithub, fakeS3 } from "./fakes.js";
+import { type FakeStorage, STORAGES } from "./fakes.js";
 
 /**
  * Three devices of two tabs each, histories at random, and everything that can go wrong at any step: a lost answer, an
@@ -463,8 +463,8 @@ async function play(seed: number, make: () => FakeStorage) {
   const answerOf =
     (one: Device, tab: Page): Fetch =>
     async (url, init) => {
-      const path = decodeURIComponent(new URL(url).pathname);
-      const what = `${init.method} ${path.slice(-24)}`;
+      const { method, path } = storage.about(url, init);
+      const what = `${method} ${path.slice(-24)}`;
       await step(one, tab, `before ${what}`);
       if (faults && chance(25) === 0) {
         const status = [404, 500, 503][chance(3)] as number;
@@ -472,14 +472,14 @@ async function play(seed: number, make: () => FakeStorage) {
         return new Response("{}", { status });
       }
       const file = mains().find((main) => path.endsWith(`/${main}`));
-      if (init.method === "GET" && file && file !== FILE) {
+      if (method === "GET" && file && file !== FILE) {
         const had = countOf(one.d.data.get(keyAt("k", 0)));
         const tree = (await inside(file))?.file.records.get(keyAt("k", 0))?.tree;
         for (const id of Object.keys(countOf(tree)))
           if (!had[id] || authors.get(id) !== one) again.add(id);
       }
       const before = storage.files.size;
-      if (faults && init.method === "GET" && file && chance(12) === 0) {
+      if (faults && method === "GET" && file && chance(12) === 0) {
         // Right after a writing, or much later, some storages still give what was there before, or nothing.
         const past = make();
         const older = versions[versions.length - 1 - chance(chance(2) ? 3 : 12)];
@@ -489,10 +489,10 @@ async function play(seed: number, make: () => FakeStorage) {
         log.push(`${nameOf(one)} gets an older ${file}`);
         return answer;
       }
-      const was = init.method === "PUT" && file === FILE ? await readOf(FILE) : undefined;
-      const had = new Set(init.method === "PUT" && file ? await wholeIds(file, "all") : []);
+      const was = method === "PUT" && file === FILE ? await readOf(FILE) : undefined;
+      const had = new Set(method === "PUT" && file ? await wholeIds(file, "all") : []);
       const answer = await storage.fetch(url, init);
-      if (init.method === "PUT") {
+      if (method === "PUT") {
         snapshot();
         const main = mains().find((main) => path.endsWith(`/${main}`));
         if (main && answer.ok) await wrote(one, main, had);
@@ -502,7 +502,7 @@ async function play(seed: number, make: () => FakeStorage) {
           await agreedTo(one, false, new Map(removed.map(([at, { tree }]) => [at, idOf(tree)])));
         }
       }
-      if (init.method === "GET" && file) tab.reads.unshift(await readOf(file));
+      if (method === "GET" && file) tab.reads.unshift(await readOf(file));
       log.push(`  ${nameOf(one)} did ${what}${storage.files.size === before ? "" : " *"}`);
       if (faults && chance(25) === 0) {
         log.push(`${nameOf(one)} loses the answer of ${what}`);
@@ -1328,10 +1328,7 @@ async function play(seed: number, make: () => FakeStorage) {
 describe("three devices at random, with everything that can go wrong", () => {
   const RUNS = Number(process.env.LOCALKEEP_RUNS ?? 40);
   const FROM = Number(process.env.LOCALKEEP_SEED ?? 1);
-  for (const [name, make] of [
-    ["GitHub", fakeGithub],
-    ["S3", fakeS3],
-  ] as const)
+  for (const [name, make] of STORAGES)
     it(`converge and lose nothing through ${name}`, async () => {
       let conflicts = 0;
       for (let seed = FROM; seed < FROM + RUNS; seed++) conflicts += await play(seed, () => make());

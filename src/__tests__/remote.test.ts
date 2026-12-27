@@ -13,7 +13,15 @@ import {
   wrongFields,
 } from "../target.js";
 import { KEY } from "./devices.js";
-import { type FakeStorage, fakeGithub, fakeS3 } from "./fakes.js";
+import {
+  type FakeStorage,
+  fakeGitea,
+  fakeGithub,
+  fakeGitlab,
+  fakeS3,
+  fakeWebdav,
+  STORAGES,
+} from "./fakes.js";
 
 type Call = {
   url: string;
@@ -126,6 +134,141 @@ describe("storages", () => {
     expect(missing.calls[0]?.url).toBe("https://s3.example.com/b/it%27s/tick.lk");
   });
 
+  const remoteOf = (s: FakeStorage) =>
+    openRemote(parseTarget(s.target), "tick", { fetch: s.fetch, rest });
+  const other = new Uint8Array([9]);
+
+  for (const [name, make] of STORAGES)
+    it(`${name}: of all that write over the same version, one does, and a content is sent once`, async () => {
+      const s = make();
+      const remote = remoteOf(s);
+      expect(await remote.read()).toBeUndefined();
+      await remote.check();
+      let round = 0;
+      const write = async (version: string | undefined) => {
+        // As sealed files, never twice the same bytes.
+        round++;
+        const tries = [1, 2, 3].map((n) => remote.write(new Uint8Array([round, n]), version));
+        const done = await Promise.allSettled(tries);
+        const won = done.flatMap(({ status }, i) => (status === "fulfilled" ? [i + 1] : []));
+        expect(won).toHaveLength(1);
+        for (const one of done)
+          if (one.status === "rejected") expect(one.reason).toMatchObject({ code: "conflict" });
+        const now = await remote.read();
+        expect([...(now?.bytes ?? [])]).toEqual([round, won[0]] as number[]);
+        return now?.version;
+      };
+      const first = await write(undefined);
+      const second = await write(first);
+      for (const old of [undefined, first])
+        await expect(remote.write(other, old)).rejects.toMatchObject({ code: "conflict" });
+      expect((await remote.read())?.version).toBe(second as string);
+      const part = "a".repeat(64);
+      expect(await remote.readPart(part)).toBeUndefined();
+      await remote.writePart(part, bytes);
+      await remote.writePart(part, bytes);
+      expect(await remote.readPart(part)).toEqual(bytes);
+      // Gone since it was read: read again, and made anew.
+      s.files.delete("localkeep/tick.lk");
+      await expect(remote.write(other, second)).rejects.toMatchObject({ code: "conflict" });
+    });
+
+  it("GitLab: a commit that slips between its check and its writing is not written over", async () => {
+    let slip = async () => {};
+    const s = fakeGitlab({ between: () => slip() });
+    const [a, b] = [remoteOf(s), remoteOf(s)];
+    await a.write(bytes, undefined);
+    const version = (await a.read())?.version;
+    slip = async () => {
+      slip = async () => {};
+      await b.write(other, version);
+    };
+    await expect(a.write(bytes, version)).rejects.toMatchObject({ code: "conflict" });
+    expect((await a.read())?.bytes).toEqual(other);
+    // One name at a time says whose turn it is.
+    expect([...s.files.keys()].filter((path) => path.includes("turn-"))).toHaveLength(1);
+  });
+
+  it("GitLab: another app's commit is waited for, a file put back by hand is taken as it is", async () => {
+    const s = fakeGitlab();
+    const remote = remoteOf(s);
+    let refusals = 2;
+    s.before = (method) =>
+      method === "PUT" && refusals-- > 0
+        ? json({ message: "Could not update refs/heads/main. Please refresh and try again." }, 400)
+        : undefined;
+    await remote.write(bytes, undefined);
+    s.files.set("localkeep/tick.lk", { bytes: other, version: "by hand" });
+    const next = new Uint8Array([7]);
+    await remote.write(next, (await remote.read())?.version);
+    expect((await remote.read())?.bytes).toEqual(next);
+    s.before = (method) =>
+      method === "PUT"
+        ? json({ message: "You are not allowed to push into this branch" }, 400)
+        : undefined;
+    const { version } = (await remote.read()) ?? {};
+    for (const run of [() => remote.write(other, version), () => remote.writePart("a", other)])
+      await expect(run()).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("Codeberg: a large file comes apart, and only when it is of the version announced", async () => {
+    const s = fakeGitea({ inline: 2 });
+    const remote = remoteOf(s);
+    await remote.write(bytes, undefined);
+    const file = await remote.read();
+    expect(file?.bytes).toEqual(bytes);
+    // Replaced between the two answers, once, then always.
+    let times = 1;
+    s.before = async (method, path) => {
+      if (method !== "GET" || !path.includes("/raw/") || times-- <= 0) return undefined;
+      return new Response(other);
+    };
+    expect(await remote.read()).toEqual(file as typeof file & object);
+    times = 100;
+    await expect(remote.read()).rejects.toMatchObject({ code: "busy" });
+  });
+
+  it("Codeberg: a push that lost its race is a conflict only when the file changed", async () => {
+    const s = fakeGitea();
+    const remote = remoteOf(s);
+    await remote.write(bytes, undefined);
+    const version = (await remote.read())?.version;
+    let failures = 1;
+    s.before = (method) => (method === "PUT" && failures-- > 0 ? json({}, 500) : undefined);
+    await remote.write(other, version);
+    expect((await remote.read())?.bytes).toEqual(other);
+    failures = 1;
+    await expect(remote.write(bytes, version)).rejects.toMatchObject({ code: "conflict" });
+    failures = 100;
+    const now = (await remote.read())?.version;
+    await expect(remote.write(bytes, now)).rejects.toMatchObject({ code: "server" });
+  });
+
+  it("GitLab, Codeberg: only what nobody else sees", async () => {
+    for (const s of [
+      fakeGitlab({ visibility: "internal" }),
+      fakeGitlab({ visibility: "public" }),
+      fakeGitea({ about: { private: false } }),
+      fakeGitea({ about: { private: true, internal: true } }),
+    ]) {
+      await expect(remoteOf(s).read()).rejects.toMatchObject({ code: "public" });
+      expect(s.files.size).toBe(0);
+    }
+  });
+
+  it("WebDAV: a server that ignores the version is refused, and keeps nothing of the trial", async () => {
+    const s = fakeWebdav({ loose: true });
+    await expect(remoteOf(s).check()).rejects.toMatchObject({ code: "unsafe" });
+    expect(s.files.size).toBe(0);
+    const wrong = { ...parseTarget(s.target), password: "x" } as ReturnType<typeof parseTarget>;
+    await expect(openRemote(wrong, "tick", s).read()).rejects.toMatchObject({ code: "auth" });
+    // The address is not that of a folder.
+    const nowhere = answering((c) => new Response("", { status: c.method === "GET" ? 404 : 409 }));
+    await expect(
+      openRemote(parseTarget(s.target), "tick", { ...nowhere, rest }).write(bytes, undefined),
+    ).rejects.toMatchObject({ code: "not-found" });
+  });
+
   it("follows nobody elsewhere, and says that the address changed", async () => {
     // As a browser shows it, and as others do.
     const opaque = Object.defineProperties(new Response(null), {
@@ -224,6 +367,32 @@ describe("targets", () => {
     expect(() => parseTarget({ kind: "github", repo: "x", token: "t" })).toThrow("repo");
   });
 
+  it("a project may have groups, an address is one, and a user name has no colon", () => {
+    const gitlab = { kind: "gitlab", url: "https://gitlab.com/", token: "t" };
+    for (const [repo, tidy] of [
+      ["me/data", "me/data"],
+      ["group/sub/data", "group/sub/data"],
+      [" https://gitlab.com/me/data.git ", "me/data"],
+    ])
+      expect(parseTarget({ ...gitlab, repo })).toEqual({
+        kind: "gitlab",
+        url: "https://gitlab.com",
+        repo: tidy as string,
+        token: "t",
+        folder: "localkeep",
+      });
+    for (const repo of ["data", "../data", "me/..", "me//data", "me/data?x", ""])
+      expect(wrongFields({ ...gitlab, repo })).toEqual(["repo"]);
+    expect(
+      wrongFields({ ...gitlab, kind: "gitea", url: "http://nas.example", repo: "a/b/c" }),
+    ).toEqual(["url", "repo"]);
+    const webdav = { kind: "webdav", url: "https://x.example/dav", username: "a:b", password: "" };
+    expect(wrongFields(webdav)).toEqual(["username", "password"]);
+    expect(targetId(parseTarget({ ...webdav, username: "a", password: "p" }))).toBe(
+      "webdav:a@https://x.example/dav/localkeep",
+    );
+  });
+
   it("a target has one form: read again, from a setup code too, it is the same", () => {
     const pieces = [
       "/",
@@ -289,7 +458,7 @@ describe("targets", () => {
   });
 
   it("a setup code gives back the target and the key", () => {
-    for (const target of [github, s3])
+    for (const target of STORAGES.map(([, make]) => parseTarget(make().target)))
       expect(readSetupCode(writeSetupCode(target, KEY))).toEqual({ target, key: KEY });
     const other = JSON.stringify({
       target: { kind: "ftp", url: "https://a.example" },

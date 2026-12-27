@@ -51,6 +51,7 @@ function check(input: unknown): { target?: Target; wrong: string[] } {
     if (!ok(value)) wrong.push(name);
     return value;
   };
+  const address = (name: string) => addressOf(text(name, (v) => isSafeUrl(v) && !/[?#]/.test(v)));
   const folder = (typeof given.folder === "string" ? given.folder : "").replace(
     /^[\s/]+|[\s/]+$/g,
     "",
@@ -69,10 +70,32 @@ function check(input: unknown): { target?: Target; wrong: string[] } {
       target = { kind: "github", repo, token: text("token", isHeaderSafe), ...place };
       break;
     }
+    case "gitlab":
+    case "gitea": {
+      const url = address("url");
+      let repo = typeof given.repo === "string" ? given.repo.trim() : "";
+      if (url && repo.startsWith(`${url}/`)) repo = repo.slice(url.length + 1);
+      repo = repo.replace(/(\.git|\/)+$/, "");
+      const groups = given.kind === "gitlab" ? "{1,20}" : "";
+      if (!new RegExp(`^(?!\\.)[\\w.-]+(/(?!\\.{1,2}(/|$))[\\w.-]+)${groups}$`).test(repo))
+        wrong.push("repo");
+      target = { kind: given.kind, url, repo, token: text("token", isHeaderSafe), ...place };
+      break;
+    }
+    case "webdav":
+      target = {
+        kind: "webdav",
+        url: address("url"),
+        // The first colon ends it.
+        username: text("username", (v) => v !== "" && !v.includes(":")),
+        password: text("password"),
+        ...place,
+      };
+      break;
     case "s3":
       target = {
         kind: "s3",
-        endpoint: addressOf(text("endpoint", (v) => isSafeUrl(v) && !/[?#]/.test(v))),
+        endpoint: address("endpoint"),
         region: text("region", isHeaderSafe),
         bucket: text("bucket", (v) => /^[\w.-]+$/.test(v) && !/^\.{1,2}$/.test(v)),
         accessKeyId: text("accessKeyId", isHeaderSafe),
@@ -97,9 +120,20 @@ const later = (t: never) => (t as Target).kind;
 
 /** Names the storage without its credentials: two storages never have the same name. */
 export function nameOf(t: Target): string {
-  if (t.kind === "github") return `${t.repo}/${t.folder}`;
-  if (t.kind !== "s3") return later(t);
-  return `${t.endpoint.replace(/^https:\/\//, "")}/${t.bucket}/${t.folder}`;
+  const host = (url: string) => url.replace(/^https:\/\//, "");
+  switch (t.kind) {
+    case "github":
+      return `${t.repo}/${t.folder}`;
+    case "gitlab":
+    case "gitea":
+      return `${host(t.url)}/${t.repo}/${t.folder}`;
+    case "webdav":
+      return `${t.username}@${host(t.url)}/${t.folder}`;
+    case "s3":
+      return `${host(t.endpoint)}/${t.bucket}/${t.folder}`;
+    default:
+      return later(t);
+  }
 }
 
 /** What was last synced with a storage and a key is remembered under this: nothing of it is for another key. */
@@ -107,9 +141,20 @@ export const backupId = async (t: Target, key: string): Promise<string> =>
   `${targetId(t)}#${await keyId(key)}`;
 
 export function targetId(t: Target): string {
-  if (t.kind === "github") return `github:${t.repo.toLowerCase()}/${t.folder}`;
-  if (t.kind !== "s3") return `${later(t)}:${JSON.stringify(t)}`;
-  return `s3:${t.endpoint}/${t.bucket}/${t.folder}`;
+  switch (t.kind) {
+    case "github":
+      return `github:${t.repo.toLowerCase()}/${t.folder}`;
+    case "gitlab":
+    case "gitea":
+      return `${t.kind}:${t.url}/${t.repo.toLowerCase()}/${t.folder}`;
+    case "webdav":
+      // The same address is another place for another user, on some servers.
+      return `webdav:${t.username}@${t.url}/${t.folder}`;
+    case "s3":
+      return `s3:${t.endpoint}/${t.bucket}/${t.folder}`;
+    default:
+      return `${later(t)}:${JSON.stringify(t)}`;
+  }
 }
 
 const SETUP_PREFIX = "localkeep1:";

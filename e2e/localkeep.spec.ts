@@ -856,7 +856,7 @@ test("a setup code of a later version, for a storage unknown here, says to updat
   context,
 }) => {
   const page = await open(context, "/strict.html?lang=en");
-  const target = { kind: "gitlab", project: "me/data", token: "T", folder: "localkeep" };
+  const target = { kind: "sftp", host: "nas.example", token: "T", folder: "localkeep" };
   const code = Buffer.from(JSON.stringify({ target, key: `${"A".repeat(42)}A` }));
   await page.locator("#have-summary").click();
   await page.locator("#code").fill(`localkeep1:${code.toString("base64url")}`);

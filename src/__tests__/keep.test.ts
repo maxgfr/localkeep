@@ -313,7 +313,7 @@ describe("createKeep", () => {
 
 describe("a storage of a kind that only a later version knows", () => {
   /** As a later version would write it. */
-  const target = { kind: "gitlab", project: "me/data", token: "T", folder: "localkeep" };
+  const target = { kind: "sftp", host: "nas.example", token: "T", folder: "localkeep" };
   const packed = btoa(JSON.stringify({ target, key: KEY })).replace(/=+$/, "");
   const code = `localkeep1:${packed.replaceAll("+", "-").replaceAll("/", "_")}`;
   const kind = { status: "error", error: { code: "kind" } };
@@ -350,8 +350,8 @@ describe("a storage of a kind that only a later version knows", () => {
     const keep = d.open();
     while (!keep.state.ready) await Bun.sleep(1);
     expect(keep.state).toMatchObject({
-      target: { kind: "gitlab" },
-      unfinished: { id: "x", kind: "gitlab" },
+      target: { kind: "sftp" },
+      unfinished: { id: "x", kind: "sftp" },
       auto: true,
     });
     expect(await keep.sync()).toMatchObject(kind);

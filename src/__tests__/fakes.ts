@@ -8,6 +8,15 @@ export interface FakeStorage {
   calls: { method: string; path: string }[];
   before?: (method: string, path: string) => Response | undefined | Promise<Response | undefined>;
   fetch: Fetch;
+  /** What a request does, said the same way for every kind: `GET` or `PUT`, and the file it is about. */
+  about(url: string, init: RequestInit): { method: string; path: string };
+}
+
+interface Received {
+  method: string;
+  path: string;
+  headers: Headers;
+  body: Uint8Array<ArrayBuffer>;
 }
 
 const bytesOf = (body: unknown): Uint8Array<ArrayBuffer> =>
@@ -17,31 +26,37 @@ const bytesOf = (body: unknown): Uint8Array<ArrayBuffer> =>
 
 function storage(
   target: TargetInput,
-  answer: (
-    s: FakeStorage,
-    r: { method: string; path: string; headers: Headers; body: Uint8Array<ArrayBuffer> },
-    next: () => string,
-  ) => Response,
+  answer: (s: FakeStorage, r: Received, next: () => string) => Response | Promise<Response>,
+  named: (r: Received) => { method: string; path: string } = (r) => r,
 ): FakeStorage {
   let n = 0;
+  const receive = (url: string, init: RequestInit): Received => ({
+    method: init.method ?? "GET",
+    path: decodeURIComponent(new URL(url).pathname),
+    headers: new Headers(init.headers),
+    body: bytesOf(init.body ?? ""),
+  });
   const s: FakeStorage = {
     target,
     files: new Map(),
     calls: [],
+    about(url, init) {
+      const { method, path } = named(receive(url, init));
+      return { method, path };
+    },
     async fetch(url, init) {
-      const method = init.method ?? "GET";
-      const path = decodeURIComponent(new URL(url).pathname);
-      s.calls.push({ method, path });
+      const received = receive(url, init);
+      const what = s.about(url, init);
+      s.calls.push(what);
       // As a real request: it ends when it is aborted.
       const instead = await Promise.race([
-        s.before?.(method, path),
+        s.before?.(what.method, what.path),
         new Promise<never>((_, reject) =>
           init.signal?.addEventListener("abort", () => reject(new DOMException("", "AbortError"))),
         ),
       ]);
       if (instead) return instead;
-      const headers = new Headers(init.headers);
-      return answer(s, { method, path, headers, body: bytesOf(init.body ?? "") }, () => `v${++n}`);
+      return answer(s, received, () => `v${++n}`);
     },
   };
   return s;
@@ -131,3 +146,190 @@ export function fakeS3({ loose = false } = {}): FakeStorage {
     return conditional(s, r.path.slice(3), r, next, loose, missing);
   });
 }
+
+const hashOf = (name: "sha1" | "sha256", ...parts: (string | Uint8Array)[]) => {
+  const hash = new Bun.CryptoHasher(name);
+  for (const part of parts) hash.update(part as string);
+  return hash.digest("hex");
+};
+
+/** Codeberg, Forgejo, Gitea: what is over a limit comes apart, and a push that lost a race is an error of the server. */
+export function fakeGitea({
+  about = { private: true } as { private: boolean; internal?: boolean },
+  inline = 10_485_760,
+} = {}): FakeStorage {
+  const repo = "/api/v1/repos/me/data";
+  const target: TargetInput = {
+    kind: "gitea",
+    url: "https://codeberg.org",
+    repo: "me/data",
+    token: "T",
+  };
+  return storage(
+    target,
+    (s, r) => {
+      if (r.headers.get("authorization") !== "token T") return json({}, 401);
+      if (r.path === repo) return json({ ...about, permissions: { push: true } });
+      if (r.path.startsWith(`${repo}/raw/`)) {
+        const file = s.files.get(r.path.slice(`${repo}/raw/`.length));
+        return file ? new Response(file.bytes as Uint8Array<ArrayBuffer>) : json({}, 404);
+      }
+      const path = r.path.slice(`${repo}/contents/`.length);
+      const file = s.files.get(path);
+      if (r.method === "GET") {
+        if (!file) return json({}, 404);
+        const whole = file.bytes.length <= inline;
+        return json({
+          type: "file",
+          sha: file.version,
+          encoding: whole ? "base64" : null,
+          content: whole ? b64(file.bytes) : null,
+        });
+      }
+      const sent = JSON.parse(new TextDecoder().decode(r.body)) as {
+        content: string;
+        sha?: string;
+      };
+      if (r.method === "POST" && file) return json({ message: "file already exists" }, 422);
+      if (r.method === "PUT" && !file) return json({}, 404);
+      if (r.method === "PUT" && sent.sha !== file?.version)
+        return json({ message: "sha does not match" }, 422);
+      if (r.method !== "PUT" && r.method !== "POST") throw new Error(`${r.method} ${path}`);
+      const bytes = new Uint8Array(Buffer.from(sent.content, "base64"));
+      s.files.set(path, { bytes, version: hashOf("sha1", `blob ${bytes.length}\0`, bytes) });
+      return json({}, file ? 200 : 201);
+    },
+    putOf,
+  );
+}
+/** A file that is made is a `POST` there. */
+const putOf = ({ method, path }: Received) => ({
+  method: method === "POST" ? "PUT" : method,
+  path,
+});
+
+/**
+ * GitLab checks `last_commit_id` against one commit and writes on the next: `between` runs there. An action that cannot
+ * be done refuses the whole commit, always with a 400.
+ */
+export function fakeGitlab({
+  visibility = "private",
+  between,
+}: {
+  visibility?: string;
+  between?: (s: FakeStorage) => void | Promise<void>;
+} = {}): FakeStorage {
+  const project = "/api/v4/projects/me/data";
+  /** None until the first commit makes it. */
+  let main: string | null = null;
+  const target: TargetInput = {
+    kind: "gitlab",
+    url: "https://gitlab.com",
+    repo: "me/data",
+    token: "T",
+  };
+  return storage(
+    target,
+    async (s, r, next) => {
+      if (r.headers.get("authorization") !== "Bearer T") return json({}, 401);
+      if (r.path === project) return json({ visibility, default_branch: main });
+      const files = `${project}/repository/files/`;
+      if (r.path.startsWith(files)) {
+        const file = s.files.get(r.path.slice(files.length));
+        if (!file) return new Response(r.method === "HEAD" ? null : "{}", { status: 404 });
+        const hash = hashOf("sha256", file.bytes);
+        if (r.method === "HEAD")
+          return new Response(null, {
+            headers: {
+              "x-gitlab-last-commit-id": file.version,
+              "x-gitlab-content-sha256": hash,
+            },
+          });
+        return json({
+          encoding: "base64",
+          content: b64(file.bytes),
+          content_sha256: hash,
+          last_commit_id: file.version,
+        });
+      }
+      if (r.method !== "POST" || r.path !== `${project}/repository/commits`)
+        throw new Error(`${r.method} ${r.path}`);
+      const { branch, actions } = JSON.parse(new TextDecoder().decode(r.body)) as {
+        branch: string;
+        actions: { action: string; file_path: string; content?: string; last_commit_id?: string }[];
+      };
+      if (branch !== (main ?? branch))
+        return json({ message: "You can only create or edit files when you are on a branch" }, 400);
+      for (const a of actions)
+        if (a.last_commit_id && s.files.has(a.file_path))
+          if (s.files.get(a.file_path)?.version !== a.last_commit_id)
+            return json({ message: `The file has changed since: ${a.file_path}` }, 400);
+      await between?.(s);
+      const commit = next();
+      const after = new Map(s.files);
+      for (const { action, file_path, content = "" } of actions) {
+        if (action === "create" && after.has(file_path))
+          return json({ message: "A file with this name already exists" }, 400);
+        if (action !== "create" && !after.has(file_path))
+          return json({ message: "A file with this name doesn't exist" }, 400);
+        if (action === "delete") {
+          // Only the turn that a write takes.
+          if (!/\.parts\/turn-[0-9a-f]{64}$/.test(file_path))
+            throw new Error(`delete ${file_path}`);
+          after.delete(file_path);
+        } else
+          after.set(file_path, {
+            bytes: new Uint8Array(Buffer.from(content, "base64")),
+            version: commit,
+          });
+      }
+      main = branch;
+      s.files.clear();
+      for (const [path, file] of after) s.files.set(path, file);
+      return json({ id: commit }, 201);
+    },
+    committed,
+  );
+}
+
+/** All is written through commits: the file it is about comes first. */
+const committed = ({ method, path, body }: Received) => {
+  if (method !== "POST") return { method: method === "HEAD" ? "GET" : method, path };
+  const { actions } = JSON.parse(new TextDecoder().decode(body));
+  return { method: "PUT", path: `/${actions[0].file_path}` };
+};
+
+/** `loose`: ignores the version it is told to replace. A folder must be made before a file goes in it. */
+export function fakeWebdav({ loose = false } = {}): FakeStorage {
+  const root = "/dav/files/me";
+  const folders = new Set([""]);
+  const target: TargetInput = {
+    kind: "webdav",
+    url: `https://cloud.example.com${root}`,
+    username: "me",
+    password: "p\u00e9",
+  };
+  const above = (path: string) => path.split("/").slice(0, -1).join("/");
+  return storage(target, (s, r, next) => {
+    if (r.headers.get("authorization") !== `Basic ${b64(new TextEncoder().encode("me:p\u00e9"))}`)
+      return new Response("", { status: 401 });
+    const path = r.path.slice(root.length + 1).replace(/\/$/, "");
+    if (r.method === "MKCOL") {
+      if (folders.has(path)) return new Response("", { status: 405 });
+      if (!folders.has(above(path))) return new Response("", { status: 409 });
+      folders.add(path);
+      return new Response("", { status: 201 });
+    }
+    if (r.method === "PUT" && !folders.has(above(path))) return new Response("", { status: 409 });
+    return conditional(s, path, r, next, loose, new Response("", { status: 404 }));
+  });
+}
+
+/** Every kind of storage, by the name the tests give it. */
+export const STORAGES = [
+  ["GitHub", fakeGithub],
+  ["GitLab", fakeGitlab],
+  ["Codeberg", fakeGitea],
+  ["S3", fakeS3],
+  ["WebDAV", fakeWebdav],
+] as const;

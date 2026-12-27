@@ -5,7 +5,7 @@ import type { Env } from "../keep.js";
 import { syncSwitch } from "../switch.js";
 import type { Adapter, Keep, Records, SyncResult } from "../types.js";
 import { device, KEY, locks, memoryAdapter, memoryStorage } from "./devices.js";
-import { type FakeStorage, fakeGithub, fakeS3 } from "./fakes.js";
+import { type FakeStorage, STORAGES } from "./fakes.js";
 
 /**
  * Two devices whose app keeps its data in localStorage, in IndexedDB and in a store that trims what it is given. One of
@@ -467,10 +467,7 @@ async function play(seed: number, s: FakeStorage) {
 describe("a user who goes on while a sync writes in several places", () => {
   const RUNS = Number(process.env.LOCALKEEP_RUNS ?? 150);
   const FROM = Number(process.env.LOCALKEEP_SEED ?? 1);
-  for (const [name, make] of [
-    ["GitHub", fakeGithub],
-    ["S3", fakeS3],
-  ] as const)
+  for (const [name, make] of STORAGES)
     it(`loses nothing, and finds nothing back that was deleted (${name})`, async () => {
       for (let seed = FROM; seed < FROM + RUNS; seed++) await play(seed, make());
     }, 600_000);
