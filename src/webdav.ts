@@ -9,13 +9,19 @@ import {
   type Net,
   probeName,
   proveConditions,
+  REST_MS,
+  RETRIES,
   refused,
 } from "./net.js";
 import type { Remote } from "./remote.js";
 import { filePath, partPath } from "./target.js";
 import type { WebdavTarget } from "./types.js";
 
-/** Nextcloud, ownCloud, a NAS, or any WebDAV server that keeps to `If-Match`, which `check` tries. */
+/**
+ * Nextcloud, ownCloud, a NAS, or any WebDAV server that keeps to `If-Match`, which `check` tries. They compare, then
+ * write: of two devices in the same instant, one may still write over the other. The sync sees that the file does not go
+ * on from the one it wrote, and joins both: what was deleted may come back, nothing is lost.
+ */
 export function webdavRemote(t: WebdavTarget, app: string, net: Net): Remote {
   const authorization = `Basic ${b64(utf8(`${t.username}:${t.password}`))}`;
   const call = (
@@ -49,20 +55,27 @@ export function webdavRemote(t: WebdavTarget, app: string, net: Net): Remote {
     const a = await read(path);
     return a && { bytes: a.bytes, version: etag(a) };
   };
-  const put = async (path: string, bytes: Uint8Array, extra: Record<string, string>) => {
-    const send = () => call("PUT", path, bytes, { ...BINARY, ...extra });
-    let a = await send();
+  /** Nextcloud locks a file while it is written: the next one waits, and is then told what became of it. */
+  const send = async (path: string, bytes: Uint8Array, extra: Record<string, string>) => {
+    for (let i = 0; ; i++) {
+      const a = await call("PUT", path, bytes, { ...BINARY, ...extra });
+      if (a.status !== 423 || i === RETRIES) return a;
+      await net.rest(REST_MS);
+    }
+  };
+  const put = async (path: string, bytes: Uint8Array, extra: Record<string, string> = {}) => {
+    let a = await send(path, bytes, extra);
     // No folder yet: 409 by the standard, 403 or 404 on some.
     if ([403, 404, 409].includes(a.status)) {
       await makeFolders(path);
-      a = await send();
+      a = await send(path, bytes, extra);
     }
     if (!a.ok) throw refused(a);
   };
   const write = async (path: string, bytes: Uint8Array, version: string | undefined) => {
     if (version === undefined) return put(path, bytes, condition(version));
     // It was read: its folder is there, or it went away with it.
-    const a = await call("PUT", path, bytes, { ...BINARY, ...condition(version) });
+    const a = await send(path, bytes, condition(version));
     if (a.status === 404 || a.status === 409) throw new KeepError("conflict", "conflict", a.status);
     if (!a.ok) throw refused(a);
   };
@@ -73,7 +86,7 @@ export function webdavRemote(t: WebdavTarget, app: string, net: Net): Remote {
     async readPart(name) {
       return (await read(partPath(t, app, name)))?.bytes;
     },
-    writePart: (name, bytes) => put(partPath(t, app, name), bytes, BINARY),
+    writePart: (name, bytes) => put(partPath(t, app, name), bytes),
     check() {
       const path = partPath(t, app, probeName());
       return proveConditions(

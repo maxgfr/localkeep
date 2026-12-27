@@ -93,6 +93,7 @@ export function refused(a: Answer): KeepError {
     new KeepError(code, `${code} (${status})`, status);
   if (status === 401) return as("auth");
   if (
+    status === 423 ||
     status === 429 ||
     status === 503 ||
     (status === 403 &&

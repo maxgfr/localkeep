@@ -591,6 +591,20 @@ test("the Vite plugin gives the courier page in dev and in the build", async () 
   });
   expect([...emitted.keys()]).toEqual(["localkeep.html", "localkeep-courier.js"]);
   expect(emitted.get("localkeep.html")).toContain("localkeep-courier.js");
+  // The encryption has a name of its own, whatever the app calls its files, and nothing else takes it.
+  const named = (given: object, ...moduleIds: string[]) => {
+    const { chunkFileNames } = plugin.outputOptions(given) as {
+      chunkFileNames: (chunk: { moduleIds: string[] }) => string;
+    };
+    return chunkFileNames({ moduleIds });
+  };
+  const vite = { chunkFileNames: "assets/[name]-[hash].js", format: "es" };
+  const [pqbox, app] = ["/x/node_modules/pqbox/dist/index.js", "/x/src/app.js"];
+  expect(plugin.outputOptions(vite)).toMatchObject({ format: "es" });
+  expect(named(vite, "\0helper", pqbox)).toBe("assets/pqbox-[hash].js");
+  expect(named({ chunkFileNames: () => "js/[name].js" }, pqbox)).toBe("js/pqbox.js");
+  expect(named({}, pqbox, app)).toBe("[name]-[hash].js");
+  expect(named(vite)).toBe("assets/[name]-[hash].js");
   for (const base of ["/", "/app/", "./"]) {
     let handle: Parameters<Parameters<typeof plugin.configureServer>[0]["middlewares"]["use"]>[0] =
       () => {};

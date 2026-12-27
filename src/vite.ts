@@ -18,6 +18,7 @@ export interface CourierPlugin {
       ): unknown;
     };
   }): void;
+  outputOptions<T extends object>(options: T): T;
   generateBundle(this: {
     emitFile(file: { type: "asset"; fileName: string; source: Uint8Array }): unknown;
   }): Promise<void>;
@@ -26,9 +27,19 @@ export interface CourierPlugin {
 const FILES = { "localkeep.html": "text/html", "localkeep-courier.js": "text/javascript" };
 const read = (name: string) => readFile(new URL(`../dist/${name}`, import.meta.url));
 
+type Chunk = { moduleIds: string[] };
+type Names = string | ((chunk: Chunk) => string);
+const isPqbox = ({ moduleIds }: Chunk) =>
+  moduleIds.length > 0 &&
+  moduleIds.every((id) => /[\\/]pqbox[\\/]|^\0/.test(id)) &&
+  moduleIds.some((id) => /[\\/]pqbox[\\/]/.test(id));
+
 /**
  * The courier page and its script at the root of the app, in dev as in the build, always those of the installed
  * version: `createKeep({ courier: `${import.meta.env.BASE_URL}localkeep.html` })`.
+ *
+ * The encryption, most of what localkeep weighs, is named `pqbox-<hash>.js`: a service worker that keeps the whole app
+ * can leave it out until sync is set up.
  */
 export function localkeepCourier(): CourierPlugin {
   return {
@@ -44,6 +55,14 @@ export function localkeepCourier(): CourierPlugin {
           response.end(body);
         }, next);
       });
+    },
+    outputOptions(options) {
+      const { chunkFileNames: given } = options as { chunkFileNames?: Names };
+      const names = (chunk: Chunk) => {
+        const name = (typeof given === "function" ? given(chunk) : given) ?? "[name]-[hash].js";
+        return isPqbox(chunk) ? name.replace("[name]", "pqbox") : name;
+      };
+      return { ...options, chunkFileNames: names };
     },
     async generateBundle() {
       for (const fileName of Object.keys(FILES))

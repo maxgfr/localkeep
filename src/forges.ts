@@ -24,6 +24,13 @@ const message = (app: string) => `chore: sync ${app} [skip ci]`;
 
 // --- Gitea, Forgejo, Codeberg ---
 
+interface GiteaFile {
+  type?: string;
+  sha?: string;
+  content?: string | null;
+  encoding?: string | null;
+}
+
 /** What git calls these bytes, in a repository of either format. */
 async function isBlob(sha: string, bytes: Uint8Array): Promise<boolean> {
   const whole = concat(utf8(`blob ${bytes.length}\0`), bytes);
@@ -47,10 +54,10 @@ export function giteaRemote(t: GiteaTarget, app: string, net: Net): Remote {
       const found = await call(contents(path));
       if (found.status === 404) return undefined;
       if (!found.ok) throw refused(found);
-      const f = json<{ type?: string; sha?: string; content?: string | null; encoding?: string }>(
-        found,
-      );
-      if (f.type !== "file" || !f.sha) throw new KeepError("not-found");
+      const f = json<GiteaFile | [] | null>(found);
+      // An empty repository, for Forgejo.
+      if (!f || (Array.isArray(f) && f.length === 0)) return undefined;
+      if (!("type" in f) || f.type !== "file" || !f.sha) throw new KeepError("not-found");
       if (f.encoding === "base64" && f.content)
         return { bytes: fromB64(f.content), version: f.sha };
       // Over what the server puts in JSON, the contents come apart, by name: they must be those of this version.
@@ -72,9 +79,11 @@ export function giteaRemote(t: GiteaTarget, app: string, net: Net): Remote {
     });
   /**
    * Whether a refusal may come from another commit: the version is no longer that one, or git did not take the push
-   * because of one made at the same moment, which these servers call an error of their own.
+   * because of one made at the same moment. That is a 403 in Gitea and an error of its own in others.
    */
-  const raced = (a: Answer) => [404, 409, 422, 500].includes(a.status);
+  const raced = (a: Answer) =>
+    [404, 409, 422, 500].includes(a.status) ||
+    (a.status === 403 && !/scope|protected|permission|not allowed/i.test(a.text()));
   const main = filePath(t, app);
   return {
     async read() {
