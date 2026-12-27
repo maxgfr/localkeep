@@ -193,6 +193,8 @@ interface Steps {
   moved?: ReadonlyMap<string, string>;
   /** The one of this operation, whatever the number of attempts. */
   copy: Copy;
+  /** Records the app was given and refused, added right after: it may forget by its next reading that it did. */
+  refused: Set<string>;
   /** Just before. */
   before?(keys: string[]): Promise<void>;
   /** Right after, before the next place: they were all written, or none was. Not called when nothing tells. */
@@ -225,7 +227,7 @@ async function applyTo(
   local: Local,
   put: Records,
   remove: string[],
-  { moved, copy, before, after }: Steps,
+  { moved, copy, refused, before, after }: Steps,
 ): Promise<boolean> {
   const { adapter } = ctx;
   const all = [...put.keys(), ...remove];
@@ -279,6 +281,7 @@ async function applyTo(
               wrote = true;
             },
           });
+          for (const key of keys) if (put.has(key) && !owned(adapter, key)) refused.add(key);
           if (said === false) done = false;
           else wrote = true;
         }
@@ -722,6 +725,8 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
   const applied = new Set<string>();
   /** Records the app was given and does not show, without `owns()` to tell that it keeps them: not deleted here. */
   const ignored = new Set<string>();
+  const refused = new Set<string>();
+  const keeps = (key: string) => owned(adapter, key) && !refused.has(key);
   const copy = newCopy();
   let prepared = false;
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
@@ -852,7 +857,7 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
     let plan: Awaited<ReturnType<typeof merge>>;
     let put: Records;
     for (;;) {
-      const held = (key: string) => skipped.has(key) || ignored.has(key) || !owned(adapter, key);
+      const held = (key: string) => skipped.has(key) || ignored.has(key) || !keeps(key);
       let at = "";
       try {
         plan = await merge({
@@ -939,7 +944,7 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
     const isGuess = (key: string) =>
       guessed.has(key) && !local.side.has(key) && !theirs?.records.has(key);
     const held = (key: string) =>
-      skipped.has(key) || ignored.has(key) || !owned(adapter, key) || isGuess(key);
+      skipped.has(key) || ignored.has(key) || !keeps(key) || isGuess(key);
     const drop = new Map(
       pending.drop.map((id) => [id, theirs?.aside.find((item) => item.id === id)?.at ?? now]),
     );
@@ -960,8 +965,8 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
     const taken = (file: MainFile, bytes: Uint8Array): Base => {
       if (versions)
         return { rev: file.rev, tip: file.log[0] ?? "", hashes: new Map(), file: bytes };
-      const hashes = hashesOf(adapter, file.records, { skipped, base, ignored });
-      const left = new Set([...hashes.keys()].filter((key) => !owned(adapter, key)));
+      const hashes = hashesOf(keeps, file.records, { skipped, base, ignored });
+      const left = new Set([...hashes.keys()].filter((key) => !keeps(key)));
       // An older version of the file, or a record already unsure that stays as it is here: it may come from a later one,
       // that it will be merged with some day. Changed here since that one, it is no older version, even when it is equal.
       if (known && file === theirs)
@@ -978,7 +983,8 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
       const waiting = new Set(touching);
       let isFirst = true;
       /** A record is not said to hold both versions before the one that moves is written under its own key. */
-      const unsaid = () => new Set([...waiting].flatMap((key) => [key, forks.get(key) ?? key]));
+      const unsaid = () =>
+        new Set([...waiting].flatMap((key) => [key, plan.moved.get(key) ?? key]));
       const was = (key: string) => ({
         before: local.side.get(key)?.hash,
         after: plan.put.get(key)?.hash,
@@ -991,8 +997,9 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
         return next;
       };
       const written = await applyTo(ctx, "sync", local, put, plan.remove, {
-        moved: forks,
+        moved: plan.moved,
         copy,
+        refused,
         async before(keys) {
           await ctx.goOn();
           if (isFirst) await ctx.applying?.();
@@ -1024,7 +1031,7 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
           if (!written) return device.set(versions ? MARKING + id : journalKey(id), undefined);
           const fresh = keys.filter((key) => put.has(key) && !local.side.has(key));
           for (const key of keys) {
-            applied.add(key);
+            if (!refused.has(key)) applied.add(key);
             copy.written.set(key, was(key).after);
           }
           for (const key of fresh) guessed.add(key);
@@ -1056,7 +1063,7 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
           const { size } = ignored;
           for (const key of fresh) {
             // An app that says it keeps such a record had it: the user has deleted it since.
-            if (!shown.has(key) && adapter.owns?.(key)) continue;
+            if (!shown.has(key) && adapter.owns?.(key) && !refused.has(key)) continue;
             guessed.delete(key);
             if (!shown.has(key)) ignored.add(key);
           }
@@ -1231,8 +1238,10 @@ function newest(
       const date = adapter.date?.(key, value);
       if (date === undefined || date === null) return Number.NaN;
       // Without a time zone, it would be another moment on another device, and each would find its own version the newer.
-      const isLocal = typeof date === "string" && /^[\d-]+[Tt ]\d[\d:.]*$/.test(date);
-      return new Date(isLocal ? `${date.replace(/[t ]/, "T")}Z` : date).getTime();
+      if (typeof date !== "string") return new Date(date).getTime();
+      const said = date.trim();
+      const isLocal = /^[+-]?[\d-]+[Tt ]\d[\d:.]*$/.test(said);
+      return new Date(isLocal ? `${said.replace(/[t ]/, "T")}Z` : said).getTime();
     } catch {
       return Number.NaN;
     }
@@ -1264,7 +1273,7 @@ function placesOf(tree: Tree, file: MainFile | undefined): Map<string, Place> {
  * they had: once they can be sent, the merge starts from there. Those the app does not keep, or not yet, have none.
  */
 function hashesOf(
-  adapter: Adapter,
+  keeps: (key: string) => boolean,
   records: Side,
   not: {
     skipped: ReadonlyMap<string, unknown>;
@@ -1274,9 +1283,9 @@ function hashesOf(
 ): Map<string, string> {
   const hashes = new Map<string, string>();
   for (const [key, { hash }] of records)
-    if (owned(adapter, key) && !not.ignored.has(key)) hashes.set(key, hash);
+    if (keeps(key) && !not.ignored.has(key)) hashes.set(key, hash);
   // Left out by the app for now, or refused for what it now is there: here it is still the version it was.
-  for (const [key, before] of not.base ?? []) if (!owned(adapter, key)) hashes.set(key, before);
+  for (const [key, before] of not.base ?? []) if (!keeps(key)) hashes.set(key, before);
   for (const key of not.skipped.keys()) {
     const before = not.base?.get(key);
     if (before === undefined) hashes.delete(key);
@@ -1500,23 +1509,22 @@ async function change(
   plan: (local: Local, done: ReadonlySet<string>) => Promise<{ put: Records; remove: string[] }>,
 ): Promise<Set<string>> {
   const done = new Set<string>();
-  const tried = new Set<string>();
-  const refused = () => new Set([...tried].filter((key) => !owned(ctx.adapter, key)));
+  const refused = new Set<string>();
   const copy = newCopy();
   for (let i = 0; i < ATTEMPTS; i++) {
     const local = await readLocal(ctx.adapter, ctx.signal);
     await settle(ctx.device, local, ctx.adapter);
     const { put, remove } = await plan(local, done);
-    for (const key of refused()) put.delete(key);
-    if (put.size + remove.length === 0) return refused();
-    for (const key of put.keys()) tried.add(key);
+    for (const key of refused) put.delete(key);
+    if (put.size + remove.length === 0) return refused;
     const written = await applyTo(ctx, reason, local, put, remove, {
       copy,
+      refused,
       after(keys, written) {
         if (written) for (const key of keys) done.add(key);
       },
     });
-    if (written || [...put.keys(), ...remove].every((key) => done.has(key))) return refused();
+    if (written || [...put.keys(), ...remove].every((key) => done.has(key))) return refused;
   }
   throw new KeepError("conflict");
 }

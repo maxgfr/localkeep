@@ -37,6 +37,8 @@ export interface MergeOutput {
   /** Records of the file that are not in the new one. */
   gone: string[];
   aside: { key: string; entry: Entry }[];
+  /** The records put under a key of their own, and the key each one had. */
+  moved: Map<string, string>;
 }
 
 /**
@@ -50,8 +52,15 @@ export async function merge({
   held,
   resolve,
 }: MergeInput): Promise<MergeOutput> {
-  const out: MergeOutput = { file: new Map(), put: new Map(), remove: [], gone: [], aside: [] };
-  const extra: [string, Entry][] = [];
+  const out: MergeOutput = {
+    file: new Map(),
+    put: new Map(),
+    remove: [],
+    gone: [],
+    aside: [],
+    moved: new Map(),
+  };
+  const extra: [key: string, entry: Entry, from: string][] = [];
   for (const key of new Set([...remote.keys(), ...local.keys()])) {
     const l = local.get(key);
     const r = remote.get(key);
@@ -68,7 +77,7 @@ export async function merge({
         out.file.set(key, entry);
         if (entry.hash !== l.hash) out.put.set(key, entry);
         if (loser) out.aside.push({ key, entry: loser });
-        if (also) extra.push(also);
+        if (also) extra.push([...also, key]);
       }
     } else if (l) {
       if (b === l.hash) out.remove.push(key);
@@ -82,13 +91,14 @@ export async function merge({
     }
   }
   const first: Side = new Map();
-  for (const [key, entry] of extra) {
+  for (const [key, entry, from] of extra) {
     // Already there: this sync was cut short after it had written it.
     if (out.file.get(key)?.hash === entry.hash && !first.has(key) && !base?.has(key)) continue;
     if (local.has(key) || remote.has(key) || out.file.has(key)) out.aside.push({ key, entry });
     else {
       out.file.set(key, entry);
       first.set(key, entry);
+      out.moved.set(key, from);
     }
   }
   // Before what takes their key: a page that closes between the two loses neither.

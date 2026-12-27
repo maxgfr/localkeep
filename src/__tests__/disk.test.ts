@@ -862,22 +862,27 @@ describe("a folder of the device", () => {
       const zone = process.env.TZ;
       const date = (_: string, value: unknown) => value as string;
       try {
-        const [a, b] = await several(2, { "n/1": "2026-01-01T00:00:00" }, { date });
-        const here = async (one: Copy, other?: Copy) => {
-          process.env.TZ = one === a ? "America/New_York" : "Europe/Berlin";
-          await (other ? bring(other, one) : sync(one));
-        };
-        a.d.data.set("n/1", "2026-01-02T10:00:00");
-        b.d.data.set("n/1", "2026-01-02T10:00:00Z");
-        await here(a);
-        await here(b);
-        for (let i = 0; i < 4; i++) {
-          const files = [fileOf(a.folder).bytes, fileOf(b.folder).bytes] as const;
-          [fileOf(b.folder).bytes, fileOf(a.folder).bytes] = files;
+        for (const [mine, theirs] of [
+          ["2026-01-02T10:00:00", "2026-01-02T10:00:00Z"],
+          ["2026-01-02 10:00:00 ", "2026-01-02T09:30:00Z"],
+        ]) {
+          const [a, b] = await several(2, { "n/1": "2026-01-01T00:00:00" }, { date });
+          const here = async (one: Copy, other?: Copy) => {
+            process.env.TZ = one === a ? "America/New_York" : "Europe/Berlin";
+            await (other ? bring(other, one) : sync(one));
+          };
+          a.d.data.set("n/1", mine);
+          b.d.data.set("n/1", theirs);
           await here(a);
           await here(b);
+          for (let i = 0; i < 4; i++) {
+            const files = [fileOf(a.folder).bytes, fileOf(b.folder).bytes] as const;
+            [fileOf(b.folder).bytes, fileOf(a.folder).bytes] = files;
+            await here(a);
+            await here(b);
+          }
+          expect(a.d.data).toEqual(b.d.data);
         }
-        expect(a.d.data).toEqual(b.d.data);
       } finally {
         if (zone === undefined) delete process.env.TZ;
         else process.env.TZ = zone;

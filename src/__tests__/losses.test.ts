@@ -190,13 +190,17 @@ describe("large contents", () => {
 
 describe("what the app refuses, and the user asked for", () => {
   /** One that says no to what it cannot read, as a write that does the rest or as `false`. */
-  const wary = (data: Map<string, unknown>, says: boolean): Adapter => {
+  const wary = (data: Map<string, unknown>, says: boolean, forgets: boolean): Adapter => {
     const own = memoryAdapter(data);
     const refused = new Set<string>();
     return {
       ...own,
       owns: (key) => (refused.has(key) ? undefined : true),
       skip: (key) => refused.has(key),
+      read() {
+        if (forgets) refused.clear();
+        return own.read();
+      },
       apply({ put, ...rest }) {
         const fine = new Map([...put].filter(([, value]) => value !== "bad"));
         for (const key of put.keys()) if (!fine.has(key)) refused.add(key);
@@ -206,22 +210,31 @@ describe("what the app refuses, and the user asked for", () => {
     };
   };
 
-  for (const says of [false, true]) {
-    it(`a version set aside stays there, ${says ? "said" : "left out"}`, async () => {
+  for (const [says, forgets] of [
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ] as const) {
+    const how = `${says ? "said" : "left out"}${forgets ? ", and forgotten" : ""}`;
+    it(`a version set aside stays there, ${how}`, async () => {
       const s = fakeGithub();
       const date = (_: string, value: unknown) => (value === "good" ? 2 : 1);
       const [a, b] = [device(s.fetch, { date }), device(s.fetch)];
       set(a, { "n/1": "bad" });
       await link(a, s);
       set(b, { "n/1": "good" });
-      const keep = b.open({ adapter: { ...wary(b.data, says), date } });
+      const keep = b.open({ adapter: { ...wary(b.data, says, forgets), date } });
       await link(b, s, keep);
       const [aside] = keep.state.aside;
       expect(aside?.key).toBe("n/1");
       await expect(keep.restoreAside(aside?.id as string)).rejects.toMatchObject({
         code: "version",
       });
-      const again = b.open({ adapter: { ...wary(b.data, says), date } }, { locks: locks() });
+      const again = b.open(
+        { adapter: { ...wary(b.data, says, forgets), date } },
+        { locks: locks() },
+      );
       await ok(again.sync());
       const fresh = device(s.fetch);
       await link(fresh, s);
@@ -231,12 +244,12 @@ describe("what the app refuses, and the user asked for", () => {
       expect(plain(fresh.data)).toEqual({ "n/1": "bad" });
     });
 
-    it(`an import and a safety copy say so, ${says ? "said" : "left out"}`, async () => {
+    it(`an import and a safety copy say so, ${how}`, async () => {
       const [a, b] = [device(fakeGithub().fetch), device(fakeGithub().fetch)];
       set(a, { "n/1": "bad", "n/2": "new", "n/3": "bad" });
       const file = await a.keep.exportFile();
       set(b, { "n/1": "good", "n/2": "old" });
-      const keep = b.open({ adapter: wary(b.data, says) });
+      const keep = b.open({ adapter: wary(b.data, says, forgets) });
       expect(await keep.importFile(file, { mode: "replace" })).toEqual({
         added: 0,
         replaced: 1,
@@ -251,7 +264,7 @@ describe("what the app refuses, and the user asked for", () => {
       const other = device(fakeGithub().fetch);
       set(other, { "n/1": "good", "n/2": "two" });
       await c.keep.importFile(await other.keep.exportFile(), { mode: "replace" });
-      const later = c.open({ adapter: wary(c.data, says) });
+      const later = c.open({ adapter: wary(c.data, says, forgets) });
       while (!later.state.ready) await Bun.sleep(1);
       await expect(later.restoreCopy(c.keep.state.copies[0]?.id as string)).rejects.toMatchObject({
         code: "version",
@@ -334,10 +347,77 @@ describe("records that have to move", () => {
           expect([...data.values()].sort()).toEqual(["alice", "bob", "carol", "dan"]);
       }
     });
+
+    it(`one moves to a key that is taken, and that one moves too, through ${name}`, async () => {
+      const s = make();
+      const more: Partial<Adapter> = {
+        fork: (key, value) => [key === "a/1" ? "b/1" : "b/2", value],
+        place: (key) => key[0] ?? "",
+      };
+      const a = device(s.fetch, more);
+      const b = device(s.fetch, more);
+      await link(a, s);
+      await link(b, s);
+      set(a, { "a/1": "alice", "b/1": "bob" });
+      set(b, { "a/1": "carol", "b/1": "dan" });
+      await ok(a.keep.sync());
+      const store = memoryAdapter(b.data, more);
+      let left = 1;
+      const closing = b.open({
+        adapter: {
+          ...store,
+          atomic: true,
+          apply: (changes) => (left-- > 0 ? store.apply(changes) : new Promise(() => {})),
+        },
+      });
+      void closing.sync();
+      while (left >= 0) await new Promise((resolve) => setTimeout(resolve, 1));
+      const again = b.open({}, { locks: locks() });
+      await ok(again.sync());
+      await ok(a.keep.sync());
+      const all = [...a.data.values(), ...a.keep.state.aside.map(({ key }) => key)].sort();
+      expect(all).toEqual(["alice", "b/1", "bob", "dan"]);
+    });
   }
 });
 
 describe("what comes and the app cannot read yet", () => {
+  it("is not written over by what is here when the app forgets that it refused it", async () => {
+    for (const [, make] of STORAGES) {
+      const s = make();
+      const [a, b] = [device(s.fetch), device(s.fetch)];
+      const store = memoryAdapter(b.data);
+      const refused = new Set<string>();
+      const keep = b.open({
+        adapter: {
+          ...store,
+          skip: (key) => refused.has(key),
+          read() {
+            refused.clear();
+            return store.read();
+          },
+          apply({ put, ...rest }) {
+            if (put.get("n/1") === "bad") refused.add("n/1");
+            return store.apply({
+              ...rest,
+              put: new Map([...put].filter(([key]) => !refused.has(key))),
+            });
+          },
+        },
+      });
+      set(a, { "n/1": "old" });
+      await link(a, s);
+      await link(b, s, keep);
+      set(a, { "n/1": "bad", "n/2": "new" });
+      await ok(a.keep.sync());
+      expect(await keep.sync()).toMatchObject({ status: "done", applied: 1 });
+      await ok(keep.sync());
+      await ok(a.keep.sync());
+      expect(plain(a.data)).toEqual({ "n/1": "bad", "n/2": "new" });
+      expect(plain(b.data)).toEqual({ "n/1": "old", "n/2": "new" });
+    }
+  });
+
   for (const [name, make] of [...STORAGES])
     it(`waits, and makes no second record of it, through ${name}`, async () => {
       const s = make();
