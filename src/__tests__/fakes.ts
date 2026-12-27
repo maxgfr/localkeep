@@ -177,6 +177,7 @@ export function fakeGitea({
       const path = r.path.slice(`${repo}/contents/`.length);
       const file = s.files.get(path);
       if (r.method === "GET") {
+        if (s.files.size === 0) return json([]);
         if (!file) return json({}, 404);
         const whole = file.bytes.length <= inline;
         return json({
@@ -234,22 +235,14 @@ export function fakeGitlab({
       if (r.headers.get("authorization") !== "Bearer T") return json({}, 401);
       if (r.path === project) return json({ visibility, default_branch: main });
       const files = `${project}/repository/files/`;
-      if (r.path.startsWith(files)) {
-        const file = s.files.get(r.path.slice(files.length));
+      if (r.path.startsWith(files) && r.path.endsWith("/raw")) {
+        const file = s.files.get(r.path.slice(files.length, -"/raw".length));
         if (!file) return new Response(r.method === "HEAD" ? null : "{}", { status: 404 });
-        const hash = hashOf("sha256", file.bytes);
-        if (r.method === "HEAD")
-          return new Response(null, {
-            headers: {
-              "x-gitlab-last-commit-id": file.version,
-              "x-gitlab-content-sha256": hash,
-            },
-          });
-        return json({
-          encoding: "base64",
-          content: b64(file.bytes),
-          content_sha256: hash,
-          last_commit_id: file.version,
+        return new Response(r.method === "HEAD" ? null : (file.bytes as Uint8Array<ArrayBuffer>), {
+          headers: {
+            "x-gitlab-last-commit-id": file.version,
+            "x-gitlab-blob-id": hashOf("sha1", `blob ${file.bytes.length}\0`, file.bytes),
+          },
         });
       }
       if (r.method !== "POST" || r.path !== `${project}/repository/commits`)
@@ -274,7 +267,7 @@ export function fakeGitlab({
           return json({ message: "A file with this name doesn't exist" }, 400);
         if (action === "delete") {
           // Only the turn that a write takes.
-          if (!/\.parts\/turn-[0-9a-f]{64}$/.test(file_path))
+          if (!/\.parts\/turn-[0-9a-f]{40}$/.test(file_path))
             throw new Error(`delete ${file_path}`);
           after.delete(file_path);
         } else
@@ -294,7 +287,8 @@ export function fakeGitlab({
 
 /** All is written through commits: the file it is about comes first. */
 const committed = ({ method, path, body }: Received) => {
-  if (method !== "POST") return { method: method === "HEAD" ? "GET" : method, path };
+  if (method !== "POST")
+    return { method: method === "HEAD" ? "GET" : method, path: path.replace(/\/raw$/, "") };
   const { actions } = JSON.parse(new TextDecoder().decode(body));
   return { method: "PUT", path: `/${actions[0].file_path}` };
 };

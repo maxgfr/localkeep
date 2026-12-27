@@ -234,14 +234,37 @@ describe("storages", () => {
     await remote.write(bytes, undefined);
     const version = (await remote.read())?.version;
     let failures = 1;
-    s.before = (method) => (method === "PUT" && failures-- > 0 ? json({}, 500) : undefined);
+    let status = 403;
+    s.before = (method) => (method === "PUT" && failures-- > 0 ? json({}, status) : undefined);
     await remote.write(other, version);
     expect((await remote.read())?.bytes).toEqual(other);
     failures = 1;
     await expect(remote.write(bytes, version)).rejects.toMatchObject({ code: "conflict" });
     failures = 100;
+    status = 500;
     const now = (await remote.read())?.version;
     await expect(remote.write(bytes, now)).rejects.toMatchObject({ code: "server" });
+  });
+
+  it("Codeberg: a token without the right is told at once", async () => {
+    const s = fakeGitea();
+    s.before = (method) =>
+      method === "PUT"
+        ? json({ message: "token does not have the required scope" }, 403)
+        : undefined;
+    await expect(remoteOf(s).write(bytes, undefined)).rejects.toMatchObject({ code: "forbidden" });
+    expect(s.calls).toHaveLength(1);
+  });
+
+  it("WebDAV: a file being written is waited for", async () => {
+    const s = fakeWebdav();
+    let locked = 3;
+    s.before = (method) =>
+      method === "PUT" && locked-- > 0 ? new Response("", { status: 423 }) : undefined;
+    await remoteOf(s).write(bytes, undefined);
+    expect((await remoteOf(s).read())?.bytes).toEqual(bytes);
+    locked = 100;
+    await expect(remoteOf(s).writePart("a", bytes)).rejects.toMatchObject({ code: "busy" });
   });
 
   it("GitLab, Codeberg: only what nobody else sees", async () => {

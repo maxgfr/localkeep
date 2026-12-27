@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        storage: [gitea, forgejo, gitlab, minio, nextcloud, apache]
+        storage: [gitea, forgejo, gitlab, rustfs, versitygw, nextcloud, apache]
         include:
           # It writes over a file whatever version it is told to replace.
           - storage: rclone

@@ -4,7 +4,7 @@
 # Its accounts and its secrets are made here, and go with the container: docker rm -f localkeep-<name>
 set -euo pipefail
 
-name=${1:?which one: gitea, forgejo, gitlab, minio, nextcloud, apache, rclone}
+name=${1:?which one: gitea, forgejo, gitlab, rustfs, versitygw, nextcloud, apache, rclone}
 box=localkeep-$name
 secret=$(openssl rand -hex 16)
 start() { docker run --detach --rm --name "$box" "$@" >&2; }
@@ -58,12 +58,19 @@ case $name in
     jq --null-input --compact-output --arg url "$url" --arg token "$token" \
       '{kind: "gitlab", url: $url, repo: "root/data", token: $token}'
     ;;
-  minio)
-    start --publish 9000:9000 --env MINIO_ROOT_USER=localkeep --env MINIO_ROOT_PASSWORD="$secret" \
-      quay.io/minio/minio:latest server /data
-    url=http://localhost:9000
-    wait_for 60 answers "$url/minio/health/live"
-    docker exec "$box" mkdir -p /data/data
+  rustfs | versitygw)
+    port=9000
+    if [[ $name == rustfs ]]; then
+      start --publish 9000:9000 --env RUSTFS_ACCESS_KEY=localkeep --env RUSTFS_SECRET_KEY="$secret" rustfs/rustfs:latest
+    else
+      port=7070
+      start --publish 7070:7070 --env ROOT_ACCESS_KEY=localkeep --env ROOT_SECRET_KEY="$secret" \
+        versity/versitygw:latest posix /tmp
+    fi
+    url=http://localhost:$port
+    export AWS_ACCESS_KEY_ID=localkeep AWS_SECRET_ACCESS_KEY=$secret AWS_DEFAULT_REGION=us-east-1
+    wait_for 60 aws s3api list-buckets --endpoint-url "$url"
+    aws s3api create-bucket --bucket data --endpoint-url "$url" >&2
     jq --null-input --compact-output --arg url "$url" --arg secret "$secret" \
       '{kind: "s3", endpoint: $url, region: "us-east-1", bucket: "data", accessKeyId: "localkeep", secretAccessKey: $secret}'
     ;;

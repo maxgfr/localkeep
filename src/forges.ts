@@ -31,14 +31,14 @@ interface GiteaFile {
   encoding?: string | null;
 }
 
-/** What git calls these bytes, in a repository of either format. */
-async function isBlob(sha: string, bytes: Uint8Array): Promise<boolean> {
+/** What git calls these bytes, in a repository of the format of `like`, another of its names. */
+async function blobOf(bytes: Uint8Array, like: string): Promise<string> {
   const whole = concat(utf8(`blob ${bytes.length}\0`), bytes);
-  const hash =
-    sha.length === 64
+  return hex(
+    like.length === 64
       ? await digest(whole)
-      : new Uint8Array(await crypto.subtle.digest("SHA-1", whole as Bytes));
-  return hex(hash) === sha;
+      : new Uint8Array(await crypto.subtle.digest("SHA-1", whole as Bytes)),
+  );
 }
 
 export function giteaRemote(t: GiteaTarget, app: string, net: Net): Remote {
@@ -62,7 +62,8 @@ export function giteaRemote(t: GiteaTarget, app: string, net: Net): Remote {
         return { bytes: fromB64(f.content), version: f.sha };
       // Over what the server puts in JSON, the contents come apart, by name: they must be those of this version.
       const raw = await call(`/raw/${encodePath(path)}`);
-      if (raw.ok && (await isBlob(f.sha, raw.bytes))) return { bytes: raw.bytes, version: f.sha };
+      if (raw.ok && (await blobOf(raw.bytes, f.sha)) === f.sha)
+        return { bytes: raw.bytes, version: f.sha };
       if (!raw.ok && raw.status !== 404) throw refused(raw);
       if (i === RETRIES) throw new KeepError("busy");
       await net.rest(REST_MS);
@@ -133,7 +134,7 @@ export function giteaRemote(t: GiteaTarget, app: string, net: Net): Remote {
 
 /**
  * GitLab compares `last_commit_id`, then commits on whatever the branch has become: a commit between the two would be
- * written over. So the version of the file is also the name of an empty file beside it, `turn-<hash>`, which each write
+ * written over. So the version of the file is also the name of an empty file beside it, `turn-<blob>`, which each write
  * replaces in the same commit. Git does that part in one go: once a device has taken the turn, there is none for another.
  */
 export function gitlabRemote(t: GitlabTarget, app: string, net: Net): Remote {
@@ -143,29 +144,28 @@ export function gitlabRemote(t: GitlabTarget, app: string, net: Net): Remote {
       ...a,
       headers: { authorization: `Bearer ${t.token}`, ...(a.body ? JSON_BODY : {}) },
     });
-  const file = (path: string) => `/repository/files/${encodePart(path)}?ref=HEAD`;
-  /** `<last commit>:<hash of the contents>` */
-  const versionOf = (commit?: string | null, hash?: string | null) => {
-    if (!commit || !hash) throw new KeepError("no-version");
-    return `${commit}:${hash}`;
+  /** As it is stored: in JSON, GitLab gives the text it takes the bytes for. */
+  const file = async (path: string, method: "GET" | "HEAD") => {
+    const a = await call(`/repository/files/${encodePart(path)}/raw?ref=HEAD`, { method });
+    if (a.status === 404) return undefined;
+    if (!a.ok) throw refused(a);
+    return a;
+  };
+  /** `<last commit>:<git's name of the contents>` */
+  const versionOf = ({ headers }: Answer) => {
+    const commit = headers.get("x-gitlab-last-commit-id");
+    const blob = headers.get("x-gitlab-blob-id");
+    if (!commit || !blob) throw new KeepError("no-version");
+    return `${commit}:${blob}`;
   };
   const get = async (path: string): Promise<RemoteFile | undefined> => {
-    const found = await call(file(path));
-    if (found.status === 404) return undefined;
-    if (!found.ok) throw refused(found);
-    const f = json<{ content?: string; last_commit_id?: string; content_sha256?: string }>(found);
-    if (typeof f.content !== "string") throw new KeepError("server");
-    return { bytes: fromB64(f.content), version: versionOf(f.last_commit_id, f.content_sha256) };
+    const a = await file(path, "GET");
+    return a && { bytes: a.bytes, version: versionOf(a) };
   };
   /** The version alone. */
   const peek = async (path: string): Promise<string | undefined> => {
-    const { status, ok, headers, ...rest } = await call(file(path), { method: "HEAD" });
-    if (status === 404) return undefined;
-    if (!ok) throw refused({ status, ok, headers, ...rest });
-    return versionOf(
-      headers.get("x-gitlab-last-commit-id"),
-      headers.get("x-gitlab-content-sha256"),
-    );
+    const a = await file(path, "HEAD");
+    return a && versionOf(a);
   };
 
   let branch: string | undefined;
@@ -194,9 +194,9 @@ export function gitlabRemote(t: GitlabTarget, app: string, net: Net): Remote {
   const content = (bytes: Uint8Array) => ({ content: b64(bytes), encoding: "base64" });
 
   const main = filePath(t, app);
-  const turn = (hash: string): Action => ({
+  const turn = (blob: string): Action => ({
     action: "create",
-    file_path: partPath(t, app, `turn-${hash}`),
+    file_path: partPath(t, app, `turn-${blob}`),
     content: "",
   });
   return {
@@ -205,14 +205,14 @@ export function gitlabRemote(t: GitlabTarget, app: string, net: Net): Remote {
       return get(main);
     },
     async write(bytes, version) {
-      const next = turn(hex(await digest(bytes)));
-      const [last = "", hash = ""] = version?.split(":") ?? [];
+      const [last = "", blob = ""] = version?.split(":") ?? [];
+      const next = turn(await blobOf(bytes, blob));
       const actions: Action[] =
         version === undefined
           ? [{ action: "create", file_path: main, ...content(bytes) }, next]
           : [
               { action: "update", file_path: main, last_commit_id: last, ...content(bytes) },
-              { action: "delete", file_path: turn(hash).file_path },
+              { action: "delete", file_path: turn(blob).file_path },
               next,
             ];
       for (let i = 0; ; i++) {
@@ -221,9 +221,9 @@ export function gitlabRemote(t: GitlabTarget, app: string, net: Net): Remote {
         if (a.status !== 400 || denied(a)) throw failure(a);
         if ((await peek(main)) !== version) throw new KeepError("conflict", "conflict", 400);
         if (i === RETRIES) throw refused(a);
-        if (version !== undefined && (await peek(turn(hash).file_path)) === undefined) {
+        if (version !== undefined && (await peek(turn(blob).file_path)) === undefined) {
           // Put back by hand, without its turn. Of two devices that make it, git takes one: the other finds it there.
-          const made = await commit(turn(hash));
+          const made = await commit(turn(blob));
           if (!made.ok && made.status !== 400) throw failure(made);
         } else await net.rest(REST_MS);
       }
