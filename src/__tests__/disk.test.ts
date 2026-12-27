@@ -609,6 +609,36 @@ describe("a folder of the device", () => {
         expect(n(d.data.get("n/1")) === 112 || d.keep.state.aside.length > 0).toBe(true);
     });
 
+    it("a record left out for a while, and no longer there, was not deleted", async () => {
+      const [a, b] = await several(2, { "n/1": 1, "n/2": 2, "n/3": 3 });
+      let lost = new Set<string>();
+      const keep = a.d.open({
+        adapter: {
+          ...memoryAdapter(a.d.data),
+          owns: (key) => (lost.has(key) ? undefined : true),
+          skip: (key) => lost.has(key),
+        },
+      });
+      // What could not be read any more, and a deletion of the same time.
+      lost = new Set(["n/1", "n/2"]);
+      for (const key of ["n/1", "n/2", "n/3"]) a.d.data.delete(key);
+      a.d.data.set("n/4", 4);
+      await ok(keep.sync());
+      await ok(keep.sync());
+      expect(plain(a.d.data)).toEqual({ "n/4": 4 });
+      lost.clear();
+      await ok(keep.sync());
+      const all = { "n/1": 1, "n/2": 2, "n/4": 4 };
+      expect(plain(a.d.data)).toEqual(all);
+      await bring(a, b);
+      expect(plain(b.d.data)).toEqual(all);
+      // Deleted by the user this time.
+      a.d.data.delete("n/1");
+      await ok(keep.sync());
+      await bring(a, b);
+      expect(plain(b.d.data)).toEqual({ "n/2": 2, "n/4": 4 });
+    });
+
     it("a record written just before the page closed, then left out for a while, counts once", async () => {
       const [a, b] = await several(2, { "n/0": { n: 0 } });
       add(a, 10);

@@ -644,6 +644,9 @@ async function marksIn(ctx: SyncContext, known: Base | undefined, local: Local):
     records: new Map(),
     dropped: new Map(),
   };
+  // Left out until now, and not there: nothing says that the user deleted it.
+  for (const key of known?.left ?? [])
+    if (!local.side.has(key) && owned(adapter, key)) marks.records.delete(key);
   const file = adapter.migrate && (await openBase(ctx, known));
   if (!file || !isOld(file, adapter)) return marks;
   // The app has brought its data to another shape since: that is no change of the user's.
@@ -964,7 +967,13 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
     };
     const taken = (file: MainFile, bytes: Uint8Array): Base => {
       if (versions)
-        return { rev: file.rev, tip: file.log[0] ?? "", hashes: new Map(), file: bytes };
+        return {
+          rev: file.rev,
+          tip: file.log[0] ?? "",
+          hashes: new Map(),
+          left: new Set([...(marks?.records.keys() ?? [])].filter((key) => !keeps(key))),
+          file: bytes,
+        };
       const hashes = hashesOf(keeps, file.records, { skipped, base, ignored });
       const left = new Set([...hashes.keys()].filter((key) => !keeps(key)));
       // An older version of the file, or a record already unsure that stays as it is here: it may come from a later one,
