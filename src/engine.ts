@@ -1,4 +1,4 @@
-import { type Bytes, digest, hex, randomHex } from "./bytes.js";
+import { type Bytes, digest, hex, randomHex, utf8 } from "./bytes.js";
 import {
   decode,
   encode,
@@ -359,6 +359,11 @@ async function today(
   }
 }
 
+/** Whether some of its records are in the shape of an earlier version of the app. */
+const isOld = ({ schema, records }: MainFile, adapter: Adapter) =>
+  schema < adapter.schema ||
+  [...records.values()].some(({ from }) => from !== undefined && from < adapter.schema);
+
 /** An older file's records in today's shape; those that cannot be say which one they are in. */
 async function migrated(
   adapter: Adapter,
@@ -480,7 +485,7 @@ async function lastTaken(
     });
   }
   // Of the other storages too: this sync may change what their journals are about.
-  await settle(device, local);
+  await settle(device, local, ctx.adapter);
   return device.get<Base>(baseKey(id));
 }
 
@@ -488,7 +493,7 @@ async function lastTaken(
  * What a writing in the app that never said how it ended came to, told from what the app holds now. Before anything else
  * changes it: what it then held would tell nothing any more.
  */
-async function settle(device: Device, local: Local): Promise<void> {
+async function settle(device: Device, local: Local, adapter: Adapter): Promise<void> {
   for (const [name, { touched, whole }] of await device.all<Marking>(MARKING)) {
     const marks = await device.get<Marks>(marksKey(name.slice(MARKING.length)));
     const now = (key: string) => local.side.get(key)?.hash;
@@ -497,14 +502,18 @@ async function settle(device: Device, local: Local): Promise<void> {
     const proved =
       whole && [...touched].some(([key, { after }]) => after !== undefined && now(key) === after);
     for (const [key, { before, after, mark }] of touched) {
-      const isAsBefore = now(key) === before;
-      if (now(key) === after || (proved && !isAsBefore)) marks?.records.set(key, mark);
-      // Put back by the user, or never written if they made the very record that tells for the others.
-      else if (!isAsBefore || (proved && before !== undefined))
+      const was = marks?.records.get(key);
+      const doubted = unsure(was?.clock ?? {}, randomHex(6));
+      // Not to be seen for now: it may have been written.
+      if (!owned(adapter, key))
         marks?.records.set(key, {
-          ...marks.records.get(key),
-          clock: unsure(marks.records.get(key)?.clock ?? {}, randomHex(6)),
+          clock: doubted,
+          ...(after === undefined ? { at: mark.at } : { hash: after }),
         });
+      else if (now(key) === after) marks?.records.set(key, mark);
+      // Changed since, or put back; or never written, if the user made the very record that tells for the others.
+      else if (now(key) !== before || (proved && before !== undefined))
+        marks?.records.set(key, { ...was, clock: doubted });
     }
     await device.write({
       [marksKey(name.slice(MARKING.length))]: marks,
@@ -563,7 +572,7 @@ function arrivedLate(sent: Sent[], key: string, before: string | undefined, afte
 
 /** The page may have closed during a sync, and the user is about to go on. */
 export async function settleAll(ctx: Pick<LocalContext, "adapter" | "device" | "signal">) {
-  await settle(ctx.device, await readLocal(ctx.adapter, ctx.signal));
+  await settle(ctx.device, await readLocal(ctx.adapter, ctx.signal), ctx.adapter);
 }
 
 /** What both sides started from: the hash of each record, and what gives its value, in today's shape. */
@@ -579,7 +588,7 @@ async function startOf(
   const open = async () => {
     const file = await openBase(ctx, base);
     const { value } = contents(ctx, file, local, theirs.parts);
-    if (file && file.schema < ctx.adapter.schema) {
+    if (file && isOld(file, ctx.adapter)) {
       const before = new Map([...file.records].map(([key, { hash }]) => [key, hash]));
       await migrated(ctx.adapter, file, value, file.inline);
       for (const [key, hash] of hashes)
@@ -613,7 +622,7 @@ async function marksIn(ctx: SyncContext, known: Base | undefined, local: Local):
     dropped: new Map(),
   };
   const file = adapter.migrate && (await openBase(ctx, known));
-  if (!file || file.schema >= adapter.schema) return marks;
+  if (!file || !isOld(file, adapter)) return marks;
   // The app has brought its data to another shape since: that is no change of the user's.
   const before = new Map([...file.records].map(([key, { hash }]) => [key, hash]));
   await migrated(adapter, file, contents(ctx, file, local.parts).value, file.inline);
@@ -649,12 +658,13 @@ function startIn(ctx: SyncContext, versions: Versions, local: Parts, theirs: Mai
     const file = await openBase(ctx, { file: bytes });
     if (!file) return undefined;
     const { value } = contents(ctx, file, local, theirs.parts);
-    if (file.schema < ctx.adapter.schema) await migrated(ctx.adapter, file, value, file.inline);
+    if (isOld(file, ctx.adapter)) await migrated(ctx.adapter, file, value, file.inline);
     return { file, value };
   };
   return async (key: string): Promise<unknown> => {
     const [mine, other] = [versions.mine(key).clock, versions.theirs(key)];
-    if (isUnsure(mine, other)) throw new Missing(key);
+    // Two contents under one clock: the data of a browser was put back to what it was, and went on from there.
+    if (isUnsure(mine, other) || sameClock(mine, other)) throw new Missing(key);
     const clock = shared(mine, other);
     steps ??= ctx.device.get<Step[]>(stepsKey(ctx.id)).then((all) => all ?? []);
     for (const step of await steps) {
@@ -710,7 +720,7 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
     const { source, value } = all;
     if (theirs) await migrated(adapter, theirs, value, local.parts);
 
-    if (ctx.copied) await settle(device, local);
+    if (ctx.copied) await settle(device, local, adapter);
     const known = ctx.copied
       ? await device.get<Base>(baseKey(id))
       : await lastTaken(ctx, theirs, local, pending);
@@ -870,8 +880,10 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
 
     // --- Written down first: what is set aside must not depend on what comes next ---
     const now = ctx.now();
+    const isDropped = (id: string) =>
+      pending.drop.includes(id) || !!marks?.dropped.has(id) || !!theirs?.history?.dropped.has(id);
     const staying = [...(theirs?.aside ?? []), ...pending.add.map((a) => a.item)].filter(
-      (item) => !pending.drop.includes(item.id) && now - item.at < ASIDE_MS,
+      (item) => !isDropped(item.id) && now - item.at < ASIDE_MS,
     );
     for (const { key, entry } of plan.aside) {
       const same = staying.filter((item) => item.key === key);
@@ -882,8 +894,12 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
         () => key,
       );
       const { tree, from } = entry;
+      // Another device may join the same two versions: under one name, put back or dismissed there is so here.
+      const name = versions && JSON.stringify([key, entry.hash, versions.both(key)]);
+      const id = name ? hex(await digest(utf8(name))).slice(0, 16) : randomHex(8);
+      if (isDropped(id)) continue;
       const item: StoredAside = {
-        id: randomHex(8),
+        id,
         key,
         label,
         at: now,
@@ -895,7 +911,11 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
     if (plan.aside.length > 0) await device.set(pendingKey(id), pending);
 
     // --- This device ---
-    const held = (key: string) => skipped.has(key) || ignored.has(key) || !owned(adapter, key);
+    /** Given to the app by a sync cut short, which may not show it: not there does not say that it was deleted. */
+    const isGuess = (key: string) =>
+      guessed.has(key) && !local.side.has(key) && !theirs?.records.has(key);
+    const held = (key: string) =>
+      skipped.has(key) || ignored.has(key) || !owned(adapter, key) || isGuess(key);
     const drop = new Map(
       pending.drop.map((id) => [id, theirs?.aside.find((item) => item.id === id)?.at ?? now]),
     );
@@ -931,6 +951,9 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
     if (theirs && found && (put.size > 0 || plan.remove.length > 0)) {
       const touching = [...put.keys(), ...plan.remove];
       const waiting = new Set(touching);
+      let isFirst = true;
+      /** A record is not said to hold both versions before the one that moves is written under its own key. */
+      const unsaid = () => new Set([...waiting].flatMap((key) => [key, forks.get(key) ?? key]));
       const was = (key: string) => ({
         before: local.side.get(key)?.hash,
         after: plan.put.get(key)?.hash,
@@ -946,7 +969,8 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
         copy,
         async before(keys) {
           await ctx.goOn();
-          if (waiting.size === touching.length) await ctx.applying?.();
+          if (isFirst) await ctx.applying?.();
+          isFirst = false;
           if (versions) {
             const next = marked()?.records;
             const touched: Marking["touched"] = new Map();
@@ -956,7 +980,7 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
             }
             const whole = !!adapter.atomic;
             await device.write({
-              [marksKey(id)]: marked(waiting),
+              [marksKey(id)]: marked(unsaid()),
               [MARKING + id]: { touched, whole } satisfies Marking,
             });
             for (const key of keys) waiting.delete(key);
@@ -982,7 +1006,7 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
           const note = async () => {
             if (versions)
               return device.write({
-                [marksKey(id)]: marked(waiting),
+                [marksKey(id)]: marked(unsaid()),
                 [MARKING + id]: undefined,
                 [guessedKey(id)]: [...guessed],
               });
@@ -1333,7 +1357,7 @@ async function compose(
     ...(theirs?.aside ?? []).filter((item) => !pending.add.some((a) => a.item.id === item.id)),
   ]
     .filter((item) => !pending.drop.includes(item.id) && !history?.dropped.has(item.id))
-    .sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1))
+    .sort((a, b) => b.at - a.at || (history ? (a.id < b.id ? -1 : 1) : 0))
     // A conflict nobody looked at is never dropped because there are many.
     .filter((item, i) => i < ASIDE || now - item.at < ASIDE_MS);
   // Set aside by two devices that joined the same two files: one of the two is enough, the same one on both.
@@ -1445,7 +1469,7 @@ async function change(
   const copy = newCopy();
   for (let i = 0; i < ATTEMPTS; i++) {
     const local = await readLocal(ctx.adapter, ctx.signal);
-    await settle(ctx.device, local);
+    await settle(ctx.device, local, ctx.adapter);
     const { put, remove } = await plan(local, done);
     if (put.size + remove.length === 0) return;
     const written = await applyTo(ctx, reason, local, put, remove, {

@@ -186,7 +186,7 @@ async function play(seed: number, make: () => FakeStorage) {
 
   let next = 0;
   let added = 0;
-  /** Additions put back with an older version, or that came through another storage too: they may be there twice. */
+  /** Additions put back or taken away with an older version, or that came through another storage too: they may be there twice. */
   const again = new Set<string>();
   const authors = new Map<string, Device>();
   const written = new Map<number, Value>();
@@ -724,9 +724,12 @@ async function play(seed: number, make: () => FakeStorage) {
             for (const at of changes.put.keys())
               if (back.get(at)?.before === idOf(data.get(at))) goesBackTo(one, idOf(data.get(at)));
           }
-          if (tab.restoring)
-            for (const id of Object.keys(countOf(data.get(keyAt("k", 0)))))
-              if (!before[id]) again.add(id);
+          // One that this takes away may be brought again by each of the others that still have it.
+          if (tab.restoring) {
+            const after = countOf(data.get(keyAt("k", 0)));
+            for (const id of Object.keys({ ...before, ...after }))
+              if (!before[id] !== !after[id]) again.add(id);
+          }
           if (done !== false) {
             if (faults && chance(12) === 0) {
               log.push(`${nameOf(one, tab)} closes: just after writing in the app`);

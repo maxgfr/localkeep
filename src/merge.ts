@@ -81,12 +81,17 @@ export async function merge({
       }
     }
   }
+  const first: Side = new Map();
   for (const [key, entry] of extra) {
+    // Already there: this sync was cut short after it had written it.
+    if (out.file.get(key)?.hash === entry.hash) continue;
     if (local.has(key) || remote.has(key) || out.file.has(key)) out.aside.push({ key, entry });
     else {
       out.file.set(key, entry);
-      out.put.set(key, entry);
+      first.set(key, entry);
     }
   }
+  // Before what takes their key: a page that closes between the two loses neither.
+  out.put = new Map([...first, ...out.put]);
   return out;
 }

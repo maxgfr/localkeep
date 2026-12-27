@@ -82,7 +82,8 @@ describe("three-way merge of a record", () => {
       ["k", "theirs"],
       ["k2", "mine"],
     ]);
-    expect([...out.put.keys()]).toEqual(["k", "k2"]);
+    // The one that moves first: cut short between the two, a writing loses neither.
+    expect([...out.put.keys()]).toEqual(["k2", "k"]);
     input.remote.set("k2", e("other"));
     expect((await merge(input)).aside.map((a) => a.entry.hash)).toEqual(["mine"]);
   });

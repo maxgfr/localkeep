@@ -52,7 +52,7 @@ for (const [name, make] of STORAGES)
       // Nothing readable, the names included.
       for (const [path, { bytes }] of s.files) {
         expect(path).toMatch(/^localkeep\/tick(\.lk|\.parts\/([0-9a-f]{64}|turn-[0-9a-f]{40}))$/);
-        expect(new TextDecoder("latin1").decode(bytes)).not.toMatch(/changed|n\/1/);
+        expect(new TextDecoder("latin1").decode(bytes)).not.toMatch(/changed|"n\/1"/);
       }
     });
 

@@ -130,12 +130,13 @@ When another tab sets sync up, the module is loaded here too, and what is typed 
   starts again from nothing.
 - **A record changed on two devices**: `merge`, with the version both started from, else the most recent `date`, else
   always the same one of the two. The other version is set aside, in the file, for every device to put back. Past 100,
-  those older than 90 days go. A `merge` that adds up (a counter) counts twice what came through two storages, or from
-  one put back to an older version. In a folder of the device, two of them may write before the program that syncs it has
-  brought one the other's file. So each record there says which changes of each device it holds: whichever file the
-  program keeps, what was changed on one side only is taken, and what was changed on both is merged from the version
-  they had in common. When this device no longer has that version (it keeps the last few), one of the two is set aside,
-  and `merge` is not called.
+  those older than 90 days go. A `merge` that adds up (a counter) counts twice what came through two storages, from
+  one put back to an older version, or from a backup file; and two devices that made the very same change count once.
+  Keep each addition as a record of its own where that matters. In a folder of the device, two of them may write
+  before the program that syncs it has brought one the other's file. So each record there says which changes of each
+  device it holds: whichever file the program keeps, what was changed on one side only is taken, and what was changed
+  on both is merged from the version they had in common. When this device no longer has that version (it keeps the
+  last few), one of the two is set aside, and `merge` is not called.
 - **A device was away for more than 1,000 versions, or the storage was put back to an older one**: what was deleted
   cannot be told from what is new, so nothing is deleted and both sides are joined. A folder is different: its file
   names its last 5,000 deletions, and an older file put there is brought up to date again. To go back to an older state,

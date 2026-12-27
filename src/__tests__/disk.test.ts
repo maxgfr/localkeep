@@ -487,6 +487,213 @@ describe("a folder of the device", () => {
           }
     });
 
+    it("a record that moves is not lost when the app refuses, or the page closes, before it is written", async () => {
+      const fork: Adapter["fork"] = (_, value, seed) => [`n/${seed}`, value];
+      for (const how of ["refuse", "apply", "applied", "half"] as const)
+        for (const [one, other] of [
+          ["alice", "bob"],
+          ["bob", "alice"],
+        ]) {
+          const [a, b] = await several(2, { "n/0": 0 }, { fork });
+          a.d.data.set("n/1", one);
+          b.d.data.set("n/1", other);
+          b.d.data.set("n/2", 2);
+          await sync(b);
+          fileOf(a.folder).bytes = fileOf(b.folder).bytes;
+          if (how === "refuse" || how === "half") {
+            let left = 1;
+            const own = memoryAdapter(a.d.data, { fork });
+            const apply: Adapter["apply"] = async (changes) => {
+              if (left-- <= 0) return own.apply(changes);
+              if (how === "refuse") {
+                a.d.data.set("n/3", 3);
+                return false;
+              }
+              const [[key, value] = ["", 0]] = changes.put;
+              a.d.data.set(key, value);
+              throw error("QuotaExceededError");
+            };
+            await a.d.open({ adapter: { ...own, apply } }).sync();
+          } else await closeAt(a, how, { fork, merge: undefined });
+          await sync(a);
+          await bring(a, b);
+          await bring(b, a);
+          for (const { d } of [a, b]) {
+            const values = [...d.data.values()].map(String);
+            expect([how, values.filter((v) => /[a-z]/.test(v)).sort()]).toEqual([
+              how,
+              ["alice", "bob"],
+            ]);
+            expect(d.keep.state.aside).toEqual([]);
+          }
+        }
+    });
+
+    it("a record the app does not show is deleted nowhere when the page closed before it was seen", async () => {
+      const [a, b, c] = await several(3, { "n/1": { n: 1 } });
+      a.d.data.set("m/1", "of a later version");
+      await sync(a);
+      const own = memoryAdapter(b.d.data);
+      let closed = () => {};
+      const closing = new Promise<void>((resolve) => {
+        closed = resolve;
+      });
+      let written = false;
+      const deaf: Adapter = {
+        ...own,
+        read: () => {
+          if (!written) return own.read();
+          closed();
+          return new Promise<never>(() => {});
+        },
+        apply: ({ put, ...rest }) => {
+          written = true;
+          return own.apply({ ...rest, put: new Map([...put].filter(([key]) => key[0] === "n")) });
+        },
+      };
+      fileOf(b.folder).bytes = fileOf(a.folder).bytes;
+      void b.d.open({ adapter: deaf }, { locks: locks() }).sync();
+      await closing;
+      c.d.data.set("n/2", { n: 2 });
+      await sync(c);
+      await bring(c, b);
+      await bring(b, a);
+      await bring(a, c);
+      expect(a.d.data.get("m/1")).toBe("of a later version");
+      expect(c.d.data).toEqual(a.d.data);
+    });
+
+    it("a record left in an older shape is merged from what it is in today's", async () => {
+      const [a, b] = await several(2, { "n/1": { old: 10 }, "n/2": 0 }, {});
+      const today = (left: boolean): Partial<Adapter> => ({
+        schema: 2,
+        merge,
+        migrate: (key, value) => (key === "n/1" ? { n: n(value, "old") } : value),
+        ...(left ? { skip: (key: string) => key === "n/1" } : {}),
+      });
+      for (const [i, one] of [a, b].entries()) {
+        const { data } = one.d;
+        const other = data.get("n/1");
+        data.delete("n/1");
+        one.d.keep = one.d.open({ adapter: memoryAdapter(data, today(true)) });
+        if (i === 0) await sync(one);
+        else await bring(a, one);
+        data.set("n/1", { n: n(other, "old") });
+        one.d.keep = one.d.open({ adapter: memoryAdapter(data, today(false)) });
+        await sync(one);
+      }
+      await bring(a, b);
+      await bring(b, a);
+      add(a);
+      add(b, 2);
+      await sync(a);
+      await sync(b);
+      await bring(a, b);
+      await bring(b, a);
+      for (const { d } of [a, b])
+        expect(n(d.data.get("n/1")) === 13 || d.keep.state.aside.length > 0).toBe(true);
+    });
+
+    it("the user's change after the page closed is never taken for the one that came", async () => {
+      const [a, b] = await several(2, { "n/1": { n: 10 }, "n/2": { n: 0 } });
+      add(a, 2);
+      a.d.data.set("n/2", { n: 1 });
+      await sync(a);
+      fileOf(b.folder).bytes = fileOf(a.folder).bytes;
+      await closeAt(b, "apply", { atomic: true });
+      add(b, 100);
+      b.d.data.set("n/2", { n: 1 });
+      await sync(b);
+      await bring(b, a);
+      for (const { d } of [a, b])
+        expect(n(d.data.get("n/1")) === 112 || d.keep.state.aside.length > 0).toBe(true);
+    });
+
+    it("a record written just before the page closed, then left out for a while, counts once", async () => {
+      const [a, b] = await several(2, { "n/0": { n: 0 } });
+      add(a, 10);
+      await sync(a);
+      fileOf(b.folder).bytes = fileOf(a.folder).bytes;
+      await closeAt(b, "applied");
+      const left = { skip: (key: string) => key === "n/1" };
+      const own = memoryAdapter(b.d.data, { merge, ...left });
+      const read = async () => new Map([...(await own.read())].filter(([key]) => !left.skip(key)));
+      await ok(b.d.open({ adapter: { ...own, read } }).sync());
+      add(b);
+      await sync(b);
+      await bring(b, a);
+      for (const { d } of [a, b])
+        expect(n(d.data.get("n/1")) === 11 || d.keep.state.aside.length > 0).toBe(true);
+    });
+
+    it("a new conflict is set aside, even with what was dismissed before", async () => {
+      const [a, b] = await several(2, { "n/1": 0 }, {});
+      a.d.data.set("n/1", 1);
+      b.d.data.set("n/1", 2);
+      await sync(a);
+      await sync(b);
+      await bring(a, b);
+      await bring(b, a);
+      const [first] = a.d.keep.state.aside;
+      const shown = a.d.data.get("n/1");
+      const hidden = shown === 1 ? 2 : 1;
+      await a.d.keep.dismissAside(first?.id as string);
+      await sync(a);
+      a.d.data.set("n/1", 3);
+      b.d.data.set("n/1", hidden);
+      await sync(a);
+      await sync(b);
+      await bring(a, b);
+      await bring(b, a);
+      for (const { d } of [a, b]) {
+        expect(d.keep.state.aside).toHaveLength(1);
+        expect(d.data).toEqual(a.d.data);
+      }
+    });
+
+    it("a conflict that two devices settled each on its own is dismissed for both", async () => {
+      const [a, b] = await several(2, { "n/1": 0 }, {});
+      a.d.data.set("n/1", 1);
+      b.d.data.set("n/1", 2);
+      await sync(a);
+      await sync(b);
+      const [mine, theirs] = [fileOf(a.folder).bytes, fileOf(b.folder).bytes];
+      fileOf(a.folder).bytes = theirs;
+      fileOf(b.folder).bytes = mine;
+      await sync(a);
+      await sync(b);
+      await a.d.keep.dismissAside(a.d.keep.state.aside[0]?.id as string);
+      await sync(a);
+      await bring(b, a);
+      await bring(a, b);
+      for (const { d } of [a, b]) expect(d.keep.state.aside).toEqual([]);
+    });
+
+    it("a browser put back to what it was sets aside what it did since, under the same count", async () => {
+      const [a, b] = await several(2, { "n/1": { n: 10 } });
+      const [before, data, file] = [await rows(a.d), new Map(a.d.data), fileOf(a.folder).bytes];
+      add(a);
+      await sync(a);
+      await bring(a, b);
+      a.d.keep.close();
+      const db = await connect(a.d);
+      const work = db.transaction([...db.objectStoreNames], "readwrite");
+      for (const store of db.objectStoreNames) work.objectStore(store).clear();
+      for (const [store, name, value] of before) work.objectStore(store).put(value, name);
+      await new Promise((resolve) => work.addEventListener("complete", resolve));
+      db.close();
+      a.d.keep = a.d.open();
+      a.d.data.clear();
+      for (const [key, value] of data) a.d.data.set(key, value);
+      fileOf(a.folder).bytes = file;
+      add(a, 2);
+      await sync(a);
+      await bring(a, b);
+      await bring(b, a);
+      for (const { d } of [a, b])
+        expect(n(d.data.get("n/1")) === 13 || d.keep.state.aside.length > 0).toBe(true);
+    });
+
     it("what was set aside and put back, or dismissed, on one device does not come back", async () => {
       const [a, b, c] = await several(3, { "n/1": 0, "n/2": 0 }, {});
       for (const [i, one] of [a, b].entries()) {

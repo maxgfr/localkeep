@@ -166,6 +166,11 @@ export function versionsOf({ marks: before, local, theirs, now, name }: Sides) {
     baseOf,
     mine,
     theirs: theirClock,
+    /** What both sides hold together, the same text on any device. */
+    both(key: string): string {
+      const clock = joined(mine(key).clock, theirClock(key));
+      return JSON.stringify(Object.entries(clock).sort(([a], [b]) => (a < b ? -1 : 1)));
+    },
     /** What a file that holds these records says of them. `held`: left alone on both sides. */
     history(
       records: Side,
