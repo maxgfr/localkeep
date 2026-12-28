@@ -5,7 +5,7 @@
     "": {
       "name": "localkeep",
       "dependencies": {
-        "pqbox": "^1.4.3",
+        "pqbox": "^1.4.4",
       },
       "devDependencies": {
         "@axe-core/playwright": "4.14.1",
@@ -98,7 +98,7 @@
 
     "playwright-core": ["playwright-core@1.66.1", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg=="],
 
-    "pqbox": ["pqbox@1.4.3", "", {}, "sha512-0hRRyr2Jz6tfSGO5nh/MBmu9b5EsFop9ylfOmtHs0ybxKlN/pgBdVtucwLaFVY8dvMMDwJEta3vOtJBmgEjVog=="],
+    "pqbox": ["pqbox@1.4.4", "", {}, "sha512-atuyvvzN8S5i/vkag9CRLj9ldHw3P+myaaAX6Xcjp47hQGrt27iGQ4AjddZt5HavVJmxJ9eR0MgkN4zmimbumA=="],
 
     "typescript": ["typescript@7.1.2", "", { "optionalDependencies": { "@typescript/typescript-aix-ppc64": "7.1.2", "@typescript/typescript-android-arm64": "7.1.2", "@typescript/typescript-darwin-arm64": "7.1.2", "@typescript/typescript-darwin-x64": "7.1.2", "@typescript/typescript-freebsd-arm64": "7.1.2", "@typescript/typescript-freebsd-x64": "7.1.2", "@typescript/typescript-linux-arm": "7.1.2", "@typescript/typescript-linux-arm64": "7.1.2", "@typescript/typescript-linux-loong64": "7.1.2", "@typescript/typescript-linux-mips64el": "7.1.2", "@typescript/typescript-linux-ppc64": "7.1.2", "@typescript/typescript-linux-riscv64": "7.1.2", "@typescript/typescript-linux-s390x": "7.1.2", "@typescript/typescript-linux-x64": "7.1.2", "@typescript/typescript-netbsd-arm64": "7.1.2", "@typescript/typescript-netbsd-x64": "7.1.2", "@typescript/typescript-openbsd-arm64": "7.1.2", "@typescript/typescript-openbsd-x64": "7.1.2", "@typescript/typescript-sunos-x64": "7.1.2", "@typescript/typescript-win32-arm64": "7.1.2", "@typescript/typescript-win32-x64": "7.1.2" }, "bin": { "tsc": "bin/tsc" } }, "sha512-cdQgy9zeZD9/O33DgeCRmRCC2Krndfwy28I/iE3smiIe94nXIxVHOHTWDa/uVFOXVjsUlc6IWAgtn7cGAVIEog=="],
 
