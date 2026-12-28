@@ -75,7 +75,7 @@
     "release:files": "bun run build && rm -rf release && mkdir release && npm pack --pack-destination release && mv release/localkeep-*.tgz release/localkeep.tgz"
   },
   "dependencies": {
-    "pqbox": "^1.4.3"
+    "pqbox": "^1.4.4"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
