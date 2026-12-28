@@ -112,11 +112,15 @@ const keepKeys = (event: Event) => {
 
 type Said = [key: keyof Messages, values?: Record<string, string | number>];
 
+/** What `files="sealed"` asks for: whoever has the file can try passphrases on it for as long as they like. */
+const SEALED_LENGTH = 12;
+
 const Base = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
 
 /**
  * `<localkeep-panel>`: set its `keep` property. Attributes: `lang` (the page's by default), `theme` (`light`, `dark`,
- * the system's by default), `heading` (level of its title, 2 by default), `files` (`false` hides the backup files).
+ * the system's by default), `heading` (level of its title, 2 by default), `files` (`false` hides the backup files,
+ * `sealed` makes none without a passphrase of 12 characters).
  */
 export class LocalkeepPanel extends Base {
   static observedAttributes = ["lang", "theme", "heading", "files"];
@@ -405,9 +409,9 @@ export class LocalkeepPanel extends Base {
     show("skipped", state.skipped, () => this.#skipped(state));
     show("aside", state.aside, () => this.#aside(state));
     show("share", [state.target, this.#key], () => this.#share(state));
-    const files = this.getAttribute("files") !== "false";
+    const files = this.getAttribute("files");
     show("backup", [this.#wiped, files, this.#open.has("replace")], () =>
-      files ? this.#backup() : undefined,
+      files === "false" ? undefined : this.#backup(files === "sealed"),
     );
     show("copies", state.copies, () => this.#copies(state));
     show("disconnect", [state.target, this.#open.has("disconnect")], () => this.#disconnect(state));
@@ -1044,7 +1048,7 @@ export class LocalkeepPanel extends Base {
     );
   }
 
-  #backup(): HTMLElement {
+  #backup(sealed: boolean): HTMLElement {
     const t = this.#t.bind(this);
     const passphrase = (use: "export" | "import") =>
       h(
@@ -1061,7 +1065,12 @@ export class LocalkeepPanel extends Base {
             this.#passphrase[use] = (event.target as HTMLInputElement).value;
           },
         }),
-        use === "export" && h("p", { class: "hint", id: "pass-hint" }, t("passphraseHint")),
+        use === "export" &&
+          h(
+            "p",
+            { class: "hint", id: "pass-hint" },
+            t(sealed ? "passphraseNeeded" : "passphraseHint"),
+          ),
       );
     this.#fileInput ??= h("input", {
       id: "file",
@@ -1097,8 +1106,13 @@ export class LocalkeepPanel extends Base {
           novalidate: true,
           submit: (event) => {
             event.preventDefault();
+            const { export: pass } = this.#passphrase;
+            if (sealed && [...pass.normalize("NFC")].length < SEALED_LENGTH) {
+              void this.#act(async () => ["passphraseShort"]);
+              this.#focus("export-pass");
+              return;
+            }
             void this.#act(async () => {
-              const { export: pass } = this.#passphrase;
               const file = await this.#keep?.exportFile(pass ? { passphrase: pass } : {});
               if (!file) return undefined;
               const day = new Date().toISOString().slice(0, 10);
@@ -1273,8 +1287,11 @@ export interface PanelOptions {
   theme?: "light" | "dark";
   /** Level of the panel's title: 2 by default. */
   heading?: number;
-  /** `false` hides the export and import of backup files, for an app that has its own. */
-  files?: boolean;
+  /**
+   * `false` hides the export and import of backup files, for an app that has its own. `"sealed"`: none is made without a
+   * passphrase of at least 12 characters, for an app that keeps keys. Those made without one can still be imported.
+   */
+  files?: boolean | "sealed";
   /** Changes some words, in the language shown. */
   messages?: Partial<Messages>;
 }
@@ -1286,7 +1303,7 @@ export function mountPanel(parent: Element, keep: Keep, options: PanelOptions = 
   const panel = document.createElement("localkeep-panel") as LocalkeepPanel;
   if (lang) panel.setAttribute("lang", lang);
   if (theme) panel.setAttribute("theme", theme);
-  if (files === false) panel.setAttribute("files", "false");
+  if (files === false || files === "sealed") panel.setAttribute("files", String(files));
   if (heading) panel.setAttribute("heading", String(heading));
   panel.keep = keep;
   parent.append(panel);

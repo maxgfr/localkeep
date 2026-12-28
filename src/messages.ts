@@ -125,6 +125,9 @@ export const en = {
   fileTitle: "Backup file",
   passphrase: "Passphrase",
   passphraseHint: "Optional. The file is encrypted with it, and cannot be opened without.",
+  passphraseNeeded:
+    "At least 12 characters: several words taken at random are best. The file is encrypted with it, and cannot be opened without.",
+  passphraseShort: "This passphrase is too short: at least 12 characters are needed.",
   export: "Export to a file",
   exported: "Backup file created — check your downloads",
   file: "File to import",
@@ -329,6 +332,9 @@ const fr: Messages = {
   fileTitle: "Fichier de sauvegarde",
   passphrase: "Phrase secrète",
   passphraseHint: "Facultative. Le fichier est chiffré avec elle, et ne s’ouvre pas sans.",
+  passphraseNeeded:
+    "Au moins 12 caractères : le mieux est plusieurs mots pris au hasard. Le fichier est chiffré avec elle, et ne s’ouvre pas sans.",
+  passphraseShort: "Cette phrase secrète est trop courte : il faut au moins 12 caractères.",
   export: "Exporter dans un fichier",
   exported: "Fichier de sauvegarde créé : regardez dans vos téléchargements",
   file: "Fichier à importer",

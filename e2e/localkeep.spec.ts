@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
 import {
@@ -772,6 +773,34 @@ test("an app with its own export hides the backup files", async ({ context }) =>
   );
   await expect(file).toHaveCount(0);
   await expect(page.getByLabel("Private repository")).toBeVisible();
+});
+
+test("an app that keeps keys makes no backup file without a long passphrase", async ({
+  context,
+}) => {
+  const page = await open(context);
+  await add(page, "a key");
+  await page.evaluate(() =>
+    document.querySelector("localkeep-panel")?.setAttribute("files", "sealed"),
+  );
+  await expect(page.getByText("At least 12 characters")).toBeVisible();
+  const made: string[] = [];
+  page.on("download", (download) => made.push(download.suggestedFilename()));
+  const passphrase = page.locator("#export-pass");
+  for (const short of ["", "eleven char"]) {
+    await passphrase.fill(short);
+    await page.getByRole("button", { name: "Export to a file" }).click();
+    await expect(page.getByRole("status")).toContainText("too short");
+    await expect(passphrase).toBeFocused();
+  }
+  expect(made).toEqual([]);
+  await passphrase.fill("twelve chars");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export to a file" }).click();
+  const bytes = await readFile(await (await download).path());
+  // The kind of a file sealed under a passphrase
+  expect([...bytes.subarray(0, 4)]).toEqual([0x4c, 0x4b, 1, 4]);
+  expect(problems.get(page)).toEqual([]);
 });
 
 test("the Vite plugin gives the courier page in dev and in the build", async () => {

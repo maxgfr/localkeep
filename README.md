@@ -83,6 +83,7 @@ of a buffer comes back as a view on a buffer of that part alone.
 Without the panel, `keep` does everything: `state`, `subscribe`, `configure`, `sync`, `answer`, `setupCode`,
 `exportFile`, `importFile`, `restoreCopy`, `restoreAside`, `pause`, `forget`, `disconnect`, `finishSetup`, `forgetSetup`.
 `mountPanel(element, keep, { files: false })` hides the backup files, for an app that has its own export.
+`files: "sealed"` makes none without a passphrase of at least 12 characters, for an app that keeps keys.
 
 ### Loading nothing while sync is off
 
