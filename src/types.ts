@@ -262,10 +262,15 @@ export interface KeepOptions {
    * For an app whose data is sealed on the device under a password: an AES-GCM key of 256 bits (`extractable: false` will
    * do) that it keeps sealed with its own data, and always the same: a change of password only seals it again. Nothing
    * localkeep stores can then be read without it, the names of the records included. Make the keep when the app is
-   * unlocked, `close()` it when it locks. On a database made with another key, with one or without, every operation is
+   * unlocked, `close({ now: true })` it when it locks. On a database made with another key, with one or without, every operation is
    * refused (`local`) and nothing is changed, until `forget()`, which needs no key.
    */
   atRest?: CryptoKey;
+  /**
+   * For an app whose moments of use say something of their own: automatic syncs go when the app opens and after a
+   * change, not each time the user comes back to it. What another device wrote then waits for one of these.
+   */
+  quiet?: boolean;
   /**
    * A sync, an import or a restore changed these records of the app's data, here or in another tab: read them again. One
    * that failed says so too, since it may have written some.
@@ -275,6 +280,8 @@ export interface KeepOptions {
 
 export interface Keep {
   readonly app: string;
+  /** See `KeepOptions.quiet`. */
+  readonly quiet: boolean;
   readonly state: KeepState;
   /** Calls back on every change of `state`; returns the function that stops it. */
   subscribe(listener: (state: KeepState) => void): () => void;
@@ -337,7 +344,8 @@ export interface Keep {
   dismissAside(id: string): Promise<void>;
   /**
    * Stops listening and syncing. A setup goes on to its end, so that its settings are not lost: the promise resolves
-   * then, and `onApplied` may still be called before.
+   * then, and `onApplied` may still be called before. With `now`, for an app that locks: nothing more is sent, and a
+   * setup that was running is offered again (`finishSetup`), or is to be typed again when it had written nothing.
    */
-  close(): Promise<void>;
+  close(options?: { now?: boolean }): Promise<void>;
 }

@@ -127,6 +127,54 @@ describe("automatic syncs", () => {
     expect(s.files.size).toBe(1);
   });
 
+  it("not when the user comes back, for an app that asks for quiet, unless something waits", async () => {
+    let online = true;
+    const back = () => globalThis.dispatchEvent(new Event("online"));
+    const rest = () => new Promise((resolve) => setTimeout(resolve, 20));
+    const { s, t, d, keep } = await start({ online: () => online });
+    keep.close();
+    pass(120_000);
+    online = false;
+    const quiet = d.open({ quiet: true }, { later: t.later });
+    open.push(quiet);
+    expect([quiet.quiet, keep.quiet]).toEqual([true, false]);
+    await idle(quiet);
+    await rest();
+    const asked = s.calls.length;
+    // Opened offline: the sync of the opening is still due.
+    online = true;
+    back();
+    await until(() => s.calls.length > asked);
+    await idle(quiet);
+    const seen = s.calls.length;
+    pass(120_000);
+    back();
+    await rest();
+    expect(s.calls.length).toBe(seen);
+    // A change that found no network goes once it is there.
+    online = false;
+    d.data.set("n/1", 1);
+    quiet.changed();
+    t.fire();
+    await rest();
+    online = true;
+    back();
+    await until(() => s.calls.some((c, i) => i >= seen && c.method === "PUT"));
+    await idle(quiet);
+    // Without it, every return reads the storage.
+    quiet.close();
+    pass(120_000);
+    const usual = d.open({}, { later: t.later });
+    open.push(usual);
+    const opened = s.calls.length;
+    await until(() => s.calls.length > opened);
+    await idle(usual);
+    const before = s.calls.length;
+    pass(120_000);
+    back();
+    await until(() => s.calls.length > before);
+  });
+
   it("try again later when the storage did not answer, not when it refused", async () => {
     const { s, t, d, keep } = await start();
     s.before = () => new Response("", { status: 500 });

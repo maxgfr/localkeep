@@ -96,6 +96,8 @@ export interface SyncContext {
   prepare?(): Promise<void>;
   /** Called just before the app's data changes. */
   applying?(): Promise<void>;
+  /** It has not after all: the app refused the first of it. */
+  unapplied?(): Promise<void>;
   /** The user's answer to the question of the sync before, about these deletions only: for this `id`. */
   answer?: { choice: "keep" | "remove"; plan: Plan };
 }
@@ -991,6 +993,7 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
       const touching = [...put.keys(), ...plan.remove];
       const waiting = new Set(touching);
       let isFirst = true;
+      let anyWritten = false;
       /** A record is not said to hold both versions before the one that moves is written under its own key. */
       const unsaid = () =>
         new Set([...waiting].flatMap((key) => [key, plan.moved.get(key) ?? key]));
@@ -1037,7 +1040,11 @@ export async function runSync(ctx: SyncContext): Promise<SyncOutcome> {
           });
         },
         async after(keys, written, place) {
-          if (!written) return device.set(versions ? MARKING + id : journalKey(id), undefined);
+          if (!written) {
+            if (!anyWritten) await ctx.unapplied?.();
+            return device.set(versions ? MARKING + id : journalKey(id), undefined);
+          }
+          anyWritten = true;
           const fresh = keys.filter((key) => put.has(key) && !local.side.has(key));
           for (const key of keys) {
             if (!refused.has(key)) applied.add(key);

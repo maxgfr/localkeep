@@ -80,7 +80,7 @@ const OFF = {
 
 /** Keeps an app's data. Off until `configure` or `useSetupCode` works once; make one per page. */
 export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep {
-  const { adapter, onApplied } = options;
+  const { adapter, onApplied, quiet = false } = options;
   const { app } = adapter;
   if (!isApp(app)) throw new KeepError("invalid", "adapter.app: lowercase letters, digits and -");
   if (!Number.isSafeInteger(adapter.schema) || adapter.schema < 0)
@@ -342,13 +342,23 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
         return { config: active, setups: [{ ...rest, id, checked, applied }, ...others] };
       });
     };
+    /** Whether this setup had brought something before. */
+    let brought = false;
     const applying = async () => {
       if (mode !== "setup") return;
       await change(({ config: active, setups }) => {
+        brought = !!setups.find((s) => s.id === id)?.applied;
         // What the storage in use brings is where it belongs already.
         const applied = !active || !same(active, rest);
         return { config: active, setups: setups.map((s) => (s.id === id ? { ...s, applied } : s)) };
       });
+    };
+    const unapplied = async () => {
+      if (mode !== "setup" || brought) return;
+      await change((now) => ({
+        ...now,
+        setups: now.setups.map((s) => (s.id === id ? { ...s, applied: false } : s)),
+      }));
     };
     const store = async () => {
       if (mode === "setup")
@@ -368,7 +378,13 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
             : now,
         );
     };
-    const done = await runSync({ ...ctx, prepare, applying, ...(answer ? { answer } : {}) });
+    const done = await runSync({
+      ...ctx,
+      prepare,
+      applying,
+      unapplied,
+      ...(answer ? { answer } : {}),
+    });
     if ("question" in done) {
       // The storage answered: it is remembered, so that the user's answer has somewhere to go.
       await store();
@@ -454,7 +470,11 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
       held = !!config?.auto && isHeld(setups);
       if (!config?.auto || held) return;
       // A folder of this device needs no network.
-      if (config.target.kind !== "disk" && !env.online()) return;
+      if (config.target.kind !== "disk" && !env.online()) {
+        // Due since the app opened: the return of the network alone would not start it.
+        if (quiet) dirty = true;
+        return;
+      }
       const left = ((await device.get<number>("tried")) ?? 0) + GAP_MS - env.now();
       if (left > 0 && left <= GAP_MS) {
         if (!cancel) schedule(left);
@@ -483,9 +503,11 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
   };
   const page = globalThis.document as Document | undefined;
   const onVisibility = () => {
-    if (page?.visibilityState !== "hidden" || dirty) void auto();
+    if (dirty || (page?.visibilityState !== "hidden" && !quiet)) void auto();
   };
-  const onOnline = () => void auto();
+  const onOnline = () => {
+    if (dirty || !quiet) void auto();
+  };
   page?.addEventListener("visibilitychange", onVisibility);
   globalThis.addEventListener?.("online", onOnline);
 
@@ -596,6 +618,7 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
 
   const keep: Keep = {
     app,
+    quiet,
     get state() {
       return state;
     },
@@ -771,8 +794,8 @@ export function createKeep(options: KeepOptions, given: Partial<Env> = {}): Keep
         await withoutAside(backup, id);
       });
     },
-    async close() {
-      for (const [control, { setup }] of running) if (!setup) control.abort();
+    async close({ now = false } = {}) {
+      for (const [control, { setup }] of running) if (now || !setup) control.abort();
       if (closed) return;
       closed = true;
       cancel?.();

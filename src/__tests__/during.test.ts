@@ -571,6 +571,48 @@ describe("a keep that is closed during its first setup", () => {
   });
 });
 
+describe("a keep closed at once, as when its app locks", () => {
+  it("sends nothing more of a setup, which can be finished later", async () => {
+    const s = fakeGithub();
+    const a = device(s.fetch);
+    a.data.set("n/1", 1);
+    let closing: Promise<void> | undefined;
+    s.before = (method) => {
+      if (method === "GET") closing ??= a.keep.close({ now: true });
+      return undefined;
+    };
+    expect(await a.keep.configure(s.target, { key: KEY })).toMatchObject({
+      status: "error",
+      error: { code: "stopped" },
+    });
+    await closing;
+    expect(s.files.size).toBe(0);
+    delete s.before;
+    await link(a.open(), s);
+    // Its records had come: it is offered again, and what is here goes nowhere else before.
+    const b = device(s.fetch);
+    b.data.set("n/2", 2);
+    let left: Promise<void> | undefined;
+    const keep: Keep = b.open({
+      onApplied: () => {
+        left = keep.close({ now: true });
+      },
+    });
+    const { length } = s.calls;
+    expect(await keep.configure(s.target, { key: KEY })).toMatchObject({ status: "error" });
+    await left;
+    expect(s.calls.slice(length).filter((c) => c.method === "PUT")).toEqual([]);
+    const again = b.open();
+    while (!again.state.ready) await Bun.sleep(1);
+    expect(again.state).toMatchObject({ suspended: true, target: undefined });
+    expect(await again.finishSetup(again.state.unfinished?.id as string)).toMatchObject({
+      status: "done",
+      wrote: true,
+    });
+    again.close();
+  });
+});
+
 describe("settings saved again in one tab", () => {
   const start = async () => {
     const s = fakeGithub();

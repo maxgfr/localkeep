@@ -1,6 +1,6 @@
 {
   "name": "localkeep",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Backup and sync for local-first web apps: an app's IndexedDB or localStorage data kept end-to-end encrypted on storage the user owns (GitHub, GitLab, Codeberg, Gitea, S3, WebDAV, a local or cloud-synced folder) or in a file, merged record by record between devices",
   "author": "maxgfr",
   "license": "MIT",

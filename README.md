@@ -214,6 +214,8 @@ The encryption is WebAssembly ([pqbox](https://github.com/maxgfr/pqbox)): the pa
 - The storage sees the app's name, the number of files, their sizes and when they change. It can delete them, or give
   back an older version: devices that already saw a newer one notice it and delete nothing because of it. A new device
   cannot tell.
+- It also sees when each device asks: when the app opens or comes back, and after a change. For an app whose moments of
+  use say something, `createKeep({ …, quiet: true })` leaves out the returns.
 - The credentials and the key are stored in this browser, sealed by a key that cannot be exported. That protects a copy
   of the database, not against code running in the app's origin or someone using the unlocked browser.
 - Safety copies, the labels and what is remembered of each sync are in clear in localkeep's own database, unless the app

@@ -611,7 +611,11 @@ export class LocalkeepPanel extends Base {
           }),
           t("auto"),
         ),
-        h("p", { class: "hint", id: "auto-hint" }, t("autoHint")),
+        h(
+          "p",
+          { class: "hint", id: "auto-hint" },
+          t(this.#keep?.quiet ? "autoHintQuiet" : "autoHint"),
+        ),
       ),
     );
   }

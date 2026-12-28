@@ -69,6 +69,7 @@ export const en = {
   syncNow: "Sync now",
   auto: "Sync automatically",
   autoHint: "When the app opens or comes back, and shortly after a change.",
+  autoHintQuiet: "When the app opens, and shortly after a change.",
   change: "Change the settings",
   unfinished: "The setup with {kind} was not finished.",
   unfinishedHint:
@@ -273,6 +274,7 @@ const fr: Messages = {
   syncNow: "Synchroniser maintenant",
   auto: "Synchroniser automatiquement",
   autoHint: "Quand l’app s’ouvre ou revient au premier plan, et peu après une modification.",
+  autoHintQuiet: "Quand l’app s’ouvre, et peu après une modification.",
   change: "Modifier les réglages",
   unfinished: "La connexion à {kind} n’a pas été terminée.",
   unfinishedHint:

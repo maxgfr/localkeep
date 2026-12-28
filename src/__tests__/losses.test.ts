@@ -3,7 +3,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { idbAdapter, joinAdapters } from "../adapters.js";
 import { mergeJson } from "../merge-json.js";
 import { LIMITS } from "../remote.js";
-import type { Adapter, Keep, SyncResult } from "../types.js";
+import type { Adapter, Changes, Keep, Records, SyncResult } from "../types.js";
 import {
   device,
   everything,
@@ -1566,6 +1566,59 @@ describe("a setup with another storage", () => {
     await a.keep.forgetSetup(a.keep.state.unfinished?.id as string);
     expect(a.keep.state).toMatchObject({ suspended: false, unfinished: undefined });
     await ok(a.keep.configure(at(s, "home"), { key: HOME }));
+  });
+
+  it("whose records the app refused changes nothing for the one in use, unless some had come", async () => {
+    for (const atomic of [true, false])
+      for (const answer of ["false", "throw"]) {
+        const s = fakeS3();
+        const colleague = device(s.fetch);
+        set(colleague, { "w/1": "work", "v/1": "work" });
+        await ok(colleague.keep.configure(at(s, "work"), { key: WORK }));
+        const data: Records = new Map([["p/1", "personal"]]);
+        const usual = memoryAdapter(data);
+        let refuse = (_: Changes) => true;
+        const a = device(s.fetch, {
+          atomic,
+          read: usual.read,
+          place: (key) => key.charAt(0),
+          apply(changes) {
+            if (!refuse(changes)) return usual.apply(changes);
+            if (answer === "throw") throw new Error("refused");
+            return false;
+          },
+        });
+        await ok(a.keep.configure(at(s, "home"), { key: HOME, auto: false }));
+        expect(await a.keep.configure(at(s, "work"), { key: WORK })).toMatchObject({
+          status: "error",
+        });
+        expect([...data.keys()]).toEqual(["p/1"]);
+        // One that rejects without comparing in its own transaction may have written.
+        const unsure = !atomic && answer === "throw";
+        expect(a.keep.state.suspended).toBe(unsure);
+        if (unsure) continue;
+        await ok(a.keep.sync());
+        // Refused again, and again once one place was written.
+        let first = true;
+        refuse = () => {
+          const now = first;
+          first = false;
+          return !now;
+        };
+        expect(await a.keep.configure(at(s, "work"), { key: WORK })).toMatchObject({
+          status: "error",
+        });
+        expect(data.size).toBe(2);
+        expect(a.keep.state.suspended).toBe(true);
+        refuse = () => true;
+        const id = a.keep.state.unfinished?.id as string;
+        expect(await a.keep.finishSetup(id)).toMatchObject({ status: "error" });
+        expect(a.keep.state.suspended).toBe(true);
+        refuse = () => false;
+        await ok(a.keep.finishSetup(id));
+        expect(data.size).toBe(3);
+        expect(a.keep.state.suspended).toBe(false);
+      }
   });
 
   it("that wrote nothing here changes nothing for the one in use", async () => {
